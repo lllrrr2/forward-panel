@@ -5,10 +5,12 @@ set -e
 export LANG=en_US.UTF-8
 export LC_ALL=C
 
+
+
 # 全局下载地址配置
-DOCKER_COMPOSEV4_URL="https://file.tes.cc/bqlpfy/forward-panel/refs/heads/main/docker-compose-v4.yml"
-DOCKER_COMPOSEV6_URL="https://file.tes.cc/bqlpfy/forward-panel/refs/heads/main/docker-compose-v6.yml"
-GOST_SQL_URL="https://file.tes.cc/bqlpfy/forward-panel/refs/heads/main/gost.sql"
+DOCKER_COMPOSEV4_URL="https://raw.githubusercontent.com/bqlpfy/forward-panel/refs/heads/main/docker-compose-v4.yml"
+DOCKER_COMPOSEV6_URL="https://raw.githubusercontent.com/bqlpfy/forward-panel/refs/heads/main/docker-compose-v6.yml"
+GOST_SQL_URL="https://raw.githubusercontent.com/bqlpfy/forward-panel/refs/heads/main/gost.sql"
 
 # 根据IPv6支持情况选择docker-compose URL
 get_docker_compose_url() {
@@ -137,7 +139,8 @@ show_menu() {
   echo "1. 安装面板"
   echo "2. 更新面板"
   echo "3. 卸载面板"
-  echo "4. 退出"
+  echo "4. 导出备份"
+  echo "5. 退出"
   echo "==============================================="
 }
 
@@ -145,19 +148,22 @@ generate_random() {
   LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c16
 }
 
+# 删除脚本自身
+delete_self() {
+  echo ""
+  echo "🗑️ 操作已完成，正在清理脚本文件..."
+  SCRIPT_PATH="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")"
+  sleep 1
+  rm -f "$SCRIPT_PATH" && echo "✅ 脚本文件已删除" || echo "❌ 删除脚本文件失败"
+}
+
+
+
 # 获取用户输入的配置参数
 get_config_params() {
   echo "🔧 请输入配置参数："
 
-  echo "📡 节点端服务器和面板通信的地址，需要能正常访问（IPv6不需要加[]）"
-  while true; do
-    read -p "当前面板服务器地址: " SERVER_HOST
-    if [ -n "$SERVER_HOST" ]; then
-      break
-    else
-      echo "面板服务器地址不能为空，请输入。"
-    fi
-  done
+
 
   read -p "前端端口（默认 6366）: " FRONTEND_PORT
   FRONTEND_PORT=${FRONTEND_PORT:-6366}
@@ -169,7 +175,6 @@ get_config_params() {
   DB_USER=$(generate_random)
   DB_PASSWORD=$(generate_random)
   JWT_SECRET=$(generate_random)
-  SERVER_HOST_PORT="${SERVER_HOST}:${BACKEND_PORT}"
 }
 
 # 安装功能
@@ -182,8 +187,15 @@ install_panel() {
   DOCKER_COMPOSE_URL=$(get_docker_compose_url)
   echo "📡 选择配置文件：$(basename "$DOCKER_COMPOSE_URL")"
   curl -L -o docker-compose.yml "$DOCKER_COMPOSE_URL"
-  curl -L -o gost.sql "$GOST_SQL_URL"
-  echo "✅ 下载完成"
+  
+  # 检查 gost.sql 是否已存在
+  if [[ -f "gost.sql" ]]; then
+    echo "⏭️ 跳过下载: gost.sql (使用当前位置的文件)"
+  else
+    echo "📡 下载数据库初始化文件..."
+    curl -L -o gost.sql "$GOST_SQL_URL"
+  fi
+  echo "✅ 文件准备完成"
 
   # 自动检测并配置 IPv6 支持
   if check_ipv6_support; then
@@ -196,7 +208,6 @@ DB_NAME=$DB_NAME
 DB_USER=$DB_USER
 DB_PASSWORD=$DB_PASSWORD
 JWT_SECRET=$JWT_SECRET
-SERVER_HOST=$SERVER_HOST_PORT
 FRONTEND_PORT=$FRONTEND_PORT
 BACKEND_PORT=$BACKEND_PORT
 EOF
@@ -205,14 +216,11 @@ EOF
   $DOCKER_CMD up -d
 
   echo "🎉 部署完成"
-  echo "✅ .env 文件内容："
-  echo "DB_NAME=$DB_NAME"
-  echo "DB_USER=$DB_USER"
-  echo "DB_PASSWORD=$DB_PASSWORD"
-  echo "JWT_SECRET=$JWT_SECRET"
-  echo "SERVER_HOST=$SERVER_HOST_PORT"
-  echo "FRONTEND_PORT=$FRONTEND_PORT"
-  echo "BACKEND_PORT=$BACKEND_PORT"
+  echo "🌐 访问地址: http://服务器IP:$FRONTEND_PORT"
+  echo "📖 部署完成后请阅读下使用文档，求求了啊，不要上去就是一顿操作"
+  echo "📚 文档地址: https://tes.cc/guide.html"
+  echo "💡 默认管理员账号: admin_user / admin_user"
+  echo "⚠️  登录后请立即修改默认密码！"
   
 
 }
@@ -665,6 +673,24 @@ UPDATE \`tunnel\`
 SET \`traffic_ratio\` = 1.0
 WHERE \`traffic_ratio\` IS NULL;
 
+-- forward 表：删除 proxy_protocol 字段（如果存在）
+SET @sql = (
+  SELECT IF(
+    EXISTS (
+      SELECT 1
+      FROM information_schema.COLUMNS
+      WHERE table_schema = DATABASE()
+        AND table_name = 'forward'
+        AND column_name = 'proxy_protocol'
+    ),
+    'ALTER TABLE \`forward\` DROP COLUMN \`proxy_protocol\`;',
+    'SELECT "Column \`proxy_protocol\` not exists in \`forward\`";'
+  )
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 -- forward 表：修改 remote_addr 字段类型为 longtext
 SET @sql = (
   SELECT IF(
@@ -706,6 +732,110 @@ DEALLOCATE PREPARE stmt;
 UPDATE \`forward\`
 SET \`strategy\` = 'fifo'
 WHERE \`strategy\` IS NULL;
+
+-- forward 表：添加 inx 字段（排序索引）
+SET @sql = (
+  SELECT IF(
+    NOT EXISTS (
+      SELECT 1
+      FROM information_schema.COLUMNS
+      WHERE table_schema = DATABASE()
+        AND table_name = 'forward'
+        AND column_name = 'inx'
+    ),
+    'ALTER TABLE \`forward\` ADD COLUMN \`inx\` INT(10) DEFAULT 0 COMMENT "排序索引";',
+    'SELECT "Column \`inx\` already exists in \`forward\`";'
+  )
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 为现有数据设置默认排序索引
+UPDATE \`forward\`
+SET \`inx\` = 0
+WHERE \`inx\` IS NULL;
+
+-- tunnel 表：添加 interface_name 字段（如果不存在）
+SET @sql = (
+  SELECT IF(
+    NOT EXISTS (
+      SELECT 1
+      FROM information_schema.COLUMNS
+      WHERE table_schema = DATABASE()
+        AND table_name = 'tunnel'
+        AND column_name = 'interface_name'
+    ),
+    'ALTER TABLE \`tunnel\` ADD COLUMN \`interface_name\` VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT NULL;',
+    'SELECT "Column \`interface_name\` already exists in \`tunnel\`";'
+  )
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- forward 表：添加 interface_name 字段（如果不存在）
+SET @sql = (
+  SELECT IF(
+    NOT EXISTS (
+      SELECT 1
+      FROM information_schema.COLUMNS
+      WHERE table_schema = DATABASE()
+        AND table_name = 'forward'
+        AND column_name = 'interface_name'
+    ),
+    'ALTER TABLE \`forward\` ADD COLUMN \`interface_name\` VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT NULL;',
+    'SELECT "Column \`interface_name\` already exists in \`forward\`";'
+  )
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 创建 vite_config 表（如果不存在）
+CREATE TABLE IF NOT EXISTS \`vite_config\` (
+  \`id\` int(10) NOT NULL AUTO_INCREMENT,
+  \`name\` varchar(200) NOT NULL,
+  \`value\` varchar(200) NOT NULL,
+  \`time\` bigint(20) NOT NULL,
+  PRIMARY KEY (\`id\`),
+  UNIQUE KEY \`unique_name\` (\`name\`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 创建 statistics_flow 表（如果不存在）
+CREATE TABLE IF NOT EXISTS \`statistics_flow\` (
+  \`id\` bigint(20) NOT NULL AUTO_INCREMENT,
+  \`user_id\` int(10) NOT NULL,
+  \`flow\` bigint(20) NOT NULL,
+  \`total_flow\` bigint(20) NOT NULL,
+  \`time\` varchar(100) NOT NULL,
+  \`created_time\` bigint(20) NOT NULL,
+  PRIMARY KEY (\`id\`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- statistics_flow 表：添加 created_time 字段（如果不存在）
+SET @sql = (
+  SELECT IF(
+    NOT EXISTS (
+      SELECT 1
+      FROM information_schema.COLUMNS
+      WHERE table_schema = DATABASE()
+        AND table_name = 'statistics_flow'
+        AND column_name = 'created_time'
+    ),
+    'ALTER TABLE \`statistics_flow\` ADD COLUMN \`created_time\` BIGINT(20) NOT NULL DEFAULT 0 COMMENT "创建时间毫秒时间戳";',
+    'SELECT "Column \`created_time\` already exists in \`statistics_flow\`";'
+  )
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 为现有记录设置当前毫秒时间戳（仅当 created_time 为 0 或 NULL 时）
+UPDATE \`statistics_flow\`
+SET \`created_time\` = UNIX_TIMESTAMP() * 1000
+WHERE \`created_time\` = 0 OR \`created_time\` IS NULL;
+
 EOF
   
   # 检查数据库容器
@@ -740,6 +870,113 @@ EOF
   echo "✅ 更新完成"
 }
 
+# 导出数据库备份
+export_migration_sql() {
+  echo "📄 开始导出数据库备份..."
+  
+  # 获取数据库配置信息
+  echo "🔍 获取数据库配置信息..."
+  
+  # 先检查后端容器是否在运行
+  if ! docker ps --format "{{.Names}}" | grep -q "^springboot-backend$"; then
+    echo "❌ 后端容器未运行，尝试从 .env 文件读取配置..."
+    
+    # 从 .env 文件读取配置
+    if [[ -f ".env" ]]; then
+      DB_NAME=$(grep "^DB_NAME=" .env | cut -d'=' -f2 2>/dev/null)
+      DB_PASSWORD=$(grep "^DB_PASSWORD=" .env | cut -d'=' -f2 2>/dev/null)
+      DB_USER=$(grep "^DB_USER=" .env | cut -d'=' -f2 2>/dev/null)
+      
+      if [[ -n "$DB_NAME" && -n "$DB_PASSWORD" && -n "$DB_USER" ]]; then
+        echo "✅ 从 .env 文件读取数据库配置成功"
+      else
+        echo "❌ .env 文件中的数据库配置不完整"
+        return 1
+      fi
+    else
+      echo "❌ 未找到 .env 文件"
+      return 1
+    fi
+  else
+    # 从容器环境变量获取数据库信息
+    DB_INFO=$(docker exec springboot-backend env | grep "^DB_" 2>/dev/null || echo "")
+    
+    if [[ -n "$DB_INFO" ]]; then
+      DB_NAME=$(echo "$DB_INFO" | grep "^DB_NAME=" | cut -d'=' -f2)
+      DB_PASSWORD=$(echo "$DB_INFO" | grep "^DB_PASSWORD=" | cut -d'=' -f2)
+      DB_USER=$(echo "$DB_INFO" | grep "^DB_USER=" | cut -d'=' -f2)
+      
+      echo "✅ 从容器环境变量读取数据库配置成功"
+    else
+      echo "❌ 无法从容器获取数据库配置，尝试从 .env 文件读取..."
+      
+      if [[ -f ".env" ]]; then
+        DB_NAME=$(grep "^DB_NAME=" .env | cut -d'=' -f2 2>/dev/null)
+        DB_PASSWORD=$(grep "^DB_PASSWORD=" .env | cut -d'=' -f2 2>/dev/null)
+        DB_USER=$(grep "^DB_USER=" .env | cut -d'=' -f2 2>/dev/null)
+        
+        if [[ -n "$DB_NAME" && -n "$DB_PASSWORD" && -n "$DB_USER" ]]; then
+          echo "✅ 从 .env 文件读取数据库配置成功"
+        else
+          echo "❌ .env 文件中的数据库配置不完整"
+          return 1
+        fi
+      else
+        echo "❌ 未找到 .env 文件"
+        return 1
+      fi
+    fi
+  fi
+  
+  # 检查必要的数据库配置
+  if [[ -z "$DB_PASSWORD" || -z "$DB_USER" || -z "$DB_NAME" ]]; then
+    echo "❌ 数据库配置不完整（缺少必要参数）"
+    return 1
+  fi
+  
+  echo "📋 数据库配置："
+  echo "   数据库名: $DB_NAME"
+  echo "   用户名: $DB_USER"
+  
+  # 检查数据库容器是否运行
+  if ! docker ps --format "{{.Names}}" | grep -q "^gost-mysql$"; then
+    echo "❌ 数据库容器未运行，无法导出数据"
+    echo "🔍 当前运行的容器："
+    docker ps --format "table {{.Names}}\t{{.Image}}\t{{.Status}}"
+    return 1
+  fi
+  
+  # 生成数据库备份文件
+  SQL_FILE="database_backup_$(date +%Y%m%d_%H%M%S).sql"
+  echo "📝 导出数据库备份: $SQL_FILE"
+  
+  # 使用 mysqldump 导出数据库
+  echo "⏳ 正在导出数据库..."
+  if docker exec gost-mysql mysqldump -u "$DB_USER" -p"$DB_PASSWORD" --single-transaction --routines --triggers "$DB_NAME" > "$SQL_FILE" 2>/dev/null; then
+    echo "✅ 数据库导出成功"
+  else
+    echo "⚠️ 使用用户密码失败，尝试root密码..."
+    if docker exec gost-mysql mysqldump -u root -p"$DB_PASSWORD" --single-transaction --routines --triggers "$DB_NAME" > "$SQL_FILE" 2>/dev/null; then
+      echo "✅ 数据库导出成功"
+    else
+      echo "❌ 数据库导出失败"
+      rm -f "$SQL_FILE"
+      return 1
+    fi
+  fi
+  
+  # 检查文件大小
+  if [[ -f "$SQL_FILE" ]] && [[ -s "$SQL_FILE" ]]; then
+    FILE_SIZE=$(du -h "$SQL_FILE" | cut -f1)
+    echo "📁 文件位置: $(pwd)/$SQL_FILE"
+    echo "📊 文件大小: $FILE_SIZE"
+  else
+    echo "❌ 导出的文件为空或不存在"
+    rm -f "$SQL_FILE"
+    return 1
+  fi
+}
+
 # 卸载功能
 uninstall_panel() {
   echo "🗑️ 开始卸载面板..."
@@ -768,30 +1005,40 @@ uninstall_panel() {
 
 # 主逻辑
 main() {
+
   # 显示交互式菜单
   while true; do
     show_menu
-    read -p "请输入选项 (1-4): " choice
+    read -p "请输入选项 (1-5): " choice
     
     case $choice in
       1)
         install_panel
-        break
+        delete_self
+        exit 0
         ;;
       2)
         update_panel
-        break
+        delete_self
+        exit 0
         ;;
       3)
         uninstall_panel
-        break
+        delete_self
+        exit 0
         ;;
       4)
+        export_migration_sql
+        delete_self
+        exit 0
+        ;;
+      5)
         echo "👋 退出脚本"
+        delete_self
         exit 0
         ;;
       *)
-        echo "❌ 无效选项，请输入 1-4"
+        echo "❌ 无效选项，请输入 1-5"
         echo ""
         ;;
     esac

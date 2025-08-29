@@ -8,13 +8,12 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"os/exec"
-	"runtime"
-	"strconv"
 	"strings"
+	"sync" // 新增：用于管理连接状态的互斥锁
 	"time"
 
 	"github.com/go-gost/x/config"
+	"github.com/go-gost/x/internal/util/crypto"
 	"github.com/gorilla/websocket"
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/host"
@@ -63,19 +62,22 @@ type CommandResponse struct {
 	RequestId string      `json:"requestId,omitempty"`
 }
 
-// PingRequest ping请求结构体
-type PingRequest struct {
+// TcpPingRequest TCP ping请求结构体
+type TcpPingRequest struct {
 	IP        string `json:"ip"`
+	Port      int    `json:"port"`
 	Count     int    `json:"count"`
+	Timeout   int    `json:"timeout"` // 超时时间(毫秒)
 	RequestId string `json:"requestId,omitempty"`
 }
 
-// PingResponse ping响应结构体
-type PingResponse struct {
+// TcpPingResponse TCP ping响应结构体
+type TcpPingResponse struct {
 	IP           string  `json:"ip"`
+	Port         int     `json:"port"`
 	Success      bool    `json:"success"`
-	AverageTime  float64 `json:"averageTime"` // 平均延迟(ms)
-	PacketLoss   float64 `json:"packetLoss"`  // 丢包率(%)
+	AverageTime  float64 `json:"averageTime"` // 平均连接时间(ms)
+	PacketLoss   float64 `json:"packetLoss"`  // 连接失败率(%)
 	ErrorMessage string  `json:"errorMessage,omitempty"`
 	RequestId    string  `json:"requestId,omitempty"`
 }
@@ -89,11 +91,24 @@ type WebSocketReporter struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	connected      bool
+	connecting     bool              // 新增：正在连接状态
+	connMutex      sync.Mutex        // 新增：连接状态锁
+	aesCrypto      *crypto.AESCrypto // 新增：AES加密器
 }
 
 // NewWebSocketReporter 创建一个新的WebSocket报告器
-func NewWebSocketReporter(serverURL string) *WebSocketReporter {
+func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
 	ctx, cancel := context.WithCancel(context.Background())
+
+	// 创建 AES 加密器
+	aesCrypto, err := crypto.NewAESCrypto(secret)
+	if err != nil {
+		fmt.Printf("❌ 创建 AES 加密器失败: %v\n", err)
+		aesCrypto = nil
+	} else {
+		fmt.Printf("🔐 AES 加密器创建成功\n")
+	}
+
 	return &WebSocketReporter{
 		url:            serverURL,
 		reconnectTime:  5 * time.Second,  // 重连间隔
@@ -102,6 +117,8 @@ func NewWebSocketReporter(serverURL string) *WebSocketReporter {
 		ctx:            ctx,
 		cancel:         cancel,
 		connected:      false,
+		connecting:     false,
+		aesCrypto:      aesCrypto,
 	}
 }
 
@@ -126,8 +143,28 @@ func (w *WebSocketReporter) run() {
 		case <-w.ctx.Done():
 			return
 		default:
-			if err := w.connect(); err != nil {
-				fmt.Printf("❌ WebSocket连接失败: %v，%v后重试\n", err, w.reconnectTime)
+			// 检查连接状态，避免重复连接
+			w.connMutex.Lock()
+			needConnect := !w.connected && !w.connecting
+			w.connMutex.Unlock()
+
+			if needConnect {
+				if err := w.connect(); err != nil {
+					fmt.Printf("❌ WebSocket连接失败: %v，%v后重试\n", err, w.reconnectTime)
+					select {
+					case <-time.After(w.reconnectTime):
+						continue
+					case <-w.ctx.Done():
+						return
+					}
+				}
+			}
+
+			// 连接成功，开始发送消息
+			if w.connected {
+				w.handleConnection()
+			} else {
+				// 如果连接失败，等待重试
 				select {
 				case <-time.After(w.reconnectTime):
 					continue
@@ -135,15 +172,26 @@ func (w *WebSocketReporter) run() {
 					return
 				}
 			}
-
-			// 连接成功，开始发送消息
-			w.handleConnection()
 		}
 	}
 }
 
 // connect 建立WebSocket连接
 func (w *WebSocketReporter) connect() error {
+	w.connMutex.Lock()
+	defer w.connMutex.Unlock()
+
+	// 如果已经在连接中或已连接，直接返回
+	if w.connecting || w.connected {
+		return nil
+	}
+
+	// 设置连接中状态
+	w.connecting = true
+	defer func() {
+		w.connecting = false
+	}()
+
 	u, err := url.Parse(w.url)
 	if err != nil {
 		return fmt.Errorf("解析URL失败: %v", err)
@@ -157,26 +205,38 @@ func (w *WebSocketReporter) connect() error {
 		return fmt.Errorf("连接WebSocket失败: %v", err)
 	}
 
+	// 如果在连接过程中已经有连接了，关闭新连接
+	if w.conn != nil && w.connected {
+		conn.Close()
+		return nil
+	}
+
 	w.conn = conn
 	w.connected = true
 
 	// 设置关闭处理器来检测连接状态
 	w.conn.SetCloseHandler(func(code int, text string) error {
+		w.connMutex.Lock()
 		w.connected = false
+		w.connMutex.Unlock()
 		return nil
 	})
 
+	fmt.Printf("✅ WebSocket连接建立成功\n")
 	return nil
 }
 
 // handleConnection 处理WebSocket连接
 func (w *WebSocketReporter) handleConnection() {
 	defer func() {
+		w.connMutex.Lock()
 		if w.conn != nil {
 			w.conn.Close()
 			w.conn = nil
 		}
 		w.connected = false
+		w.connMutex.Unlock()
+		fmt.Printf("🔌 WebSocket连接已关闭\n")
 	}()
 
 	// 启动消息接收goroutine
@@ -192,7 +252,11 @@ func (w *WebSocketReporter) handleConnection() {
 			return
 		case <-ticker.C:
 			// 检查连接状态
-			if !w.connected {
+			w.connMutex.Lock()
+			isConnected := w.connected
+			w.connMutex.Unlock()
+
+			if !isConnected {
 				return
 			}
 
@@ -223,6 +287,9 @@ func (w *WebSocketReporter) collectSystemInfo() SystemInfo {
 
 // sendSystemInfo 发送系统信息
 func (w *WebSocketReporter) sendSystemInfo(sysInfo SystemInfo) error {
+	w.connMutex.Lock()
+	defer w.connMutex.Unlock()
+
 	if w.conn == nil || !w.connected {
 		return fmt.Errorf("连接未建立")
 	}
@@ -233,10 +300,35 @@ func (w *WebSocketReporter) sendSystemInfo(sysInfo SystemInfo) error {
 		return fmt.Errorf("序列化系统信息失败: %v", err)
 	}
 
+	var messageData []byte
+
+	// 如果有加密器，则加密数据
+	if w.aesCrypto != nil {
+		encryptedData, err := w.aesCrypto.Encrypt(jsonData)
+		if err != nil {
+			fmt.Printf("⚠️ 加密失败，发送原始数据: %v\n", err)
+			messageData = jsonData
+		} else {
+			// 创建加密消息包装器
+			encryptedMessage := map[string]interface{}{
+				"encrypted": true,
+				"data":      encryptedData,
+				"timestamp": time.Now().Unix(),
+			}
+			messageData, err = json.Marshal(encryptedMessage)
+			if err != nil {
+				fmt.Printf("⚠️ 序列化加密消息失败，发送原始数据: %v\n", err)
+				messageData = jsonData
+			}
+		}
+	} else {
+		messageData = jsonData
+	}
+
 	// 设置写入超时
 	w.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 
-	if err := w.conn.WriteMessage(websocket.TextMessage, jsonData); err != nil {
+	if err := w.conn.WriteMessage(websocket.TextMessage, messageData); err != nil {
 		w.connected = false // 标记连接已断开
 		return fmt.Errorf("写入消息失败: %v", err)
 	}
@@ -251,19 +343,26 @@ func (w *WebSocketReporter) receiveMessages() {
 		case <-w.ctx.Done():
 			return
 		default:
-			if w.conn == nil || !w.connected {
+			w.connMutex.Lock()
+			conn := w.conn
+			connected := w.connected
+			w.connMutex.Unlock()
+
+			if conn == nil || !connected {
 				return
 			}
 
 			// 设置读取超时
-			w.conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+			conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 
-			messageType, message, err := w.conn.ReadMessage()
+			messageType, message, err := conn.ReadMessage()
 			if err != nil {
 				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
 					fmt.Printf("❌ WebSocket读取消息错误: %v\n", err)
 				}
+				w.connMutex.Lock()
 				w.connected = false
+				w.connMutex.Unlock()
 				return
 			}
 
@@ -277,6 +376,30 @@ func (w *WebSocketReporter) receiveMessages() {
 func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byte) {
 	switch messageType {
 	case websocket.TextMessage:
+		// 先检查是否是加密消息
+		var encryptedWrapper struct {
+			Encrypted bool   `json:"encrypted"`
+			Data      string `json:"data"`
+			Timestamp int64  `json:"timestamp"`
+		}
+
+		// 尝试解析为加密消息格式
+		if err := json.Unmarshal(message, &encryptedWrapper); err == nil && encryptedWrapper.Encrypted {
+			if w.aesCrypto != nil {
+				// 解密数据
+				decryptedData, err := w.aesCrypto.Decrypt(encryptedWrapper.Data)
+				if err != nil {
+					fmt.Printf("❌ 解密失败: %v\n", err)
+					w.sendErrorResponse("DecryptError", fmt.Sprintf("解密失败: %v", err))
+					return
+				}
+				message = decryptedData
+			} else {
+				fmt.Printf("❌ 收到加密消息但没有加密器\n")
+				w.sendErrorResponse("NoDecryptor", "没有可用的解密器")
+				return
+			}
+		}
 		// 先尝试解析是否是压缩消息
 		var compressedMsg struct {
 			Type       string          `json:"type"`
@@ -394,12 +517,12 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
 		err = w.handleDeleteLimiter(cmd.Data)
 		response.Type = "DeleteLimitersResponse"
 
-	// Ping 诊断命令
-	case "Ping":
-		var pingResult PingResponse
-		pingResult, err = w.handlePing(cmd.Data)
-		response.Type = "PingResponse"
-		response.Data = pingResult
+	// TCP Ping 诊断命令
+	case "TcpPing":
+		var tcpPingResult TcpPingResponse
+		tcpPingResult, err = w.handleTcpPing(cmd.Data)
+		response.Type = "TcpPingResponse"
+		response.Data = tcpPingResult
 
 	default:
 		err = fmt.Errorf("未知命令类型: %s", cmd.Type)
@@ -681,6 +804,9 @@ func (w *WebSocketReporter) handleCall(data interface{}) error {
 
 // sendResponse 发送响应消息到服务端
 func (w *WebSocketReporter) sendResponse(response CommandResponse) {
+	w.connMutex.Lock()
+	defer w.connMutex.Unlock()
+
 	if w.conn == nil || !w.connected {
 		fmt.Printf("❌ 无法发送响应：连接未建立\n")
 		return
@@ -692,19 +818,44 @@ func (w *WebSocketReporter) sendResponse(response CommandResponse) {
 		return
 	}
 
+	var messageData []byte
+
+	// 如果有加密器，则加密数据
+	if w.aesCrypto != nil {
+		encryptedData, err := w.aesCrypto.Encrypt(jsonData)
+		if err != nil {
+			fmt.Printf("⚠️ 加密响应失败，发送原始数据: %v\n", err)
+			messageData = jsonData
+		} else {
+			// 创建加密消息包装器
+			encryptedMessage := map[string]interface{}{
+				"encrypted": true,
+				"data":      encryptedData,
+				"timestamp": time.Now().Unix(),
+			}
+			messageData, err = json.Marshal(encryptedMessage)
+			if err != nil {
+				fmt.Printf("⚠️ 序列化加密响应失败，发送原始数据: %v\n", err)
+				messageData = jsonData
+			}
+		}
+	} else {
+		messageData = jsonData
+	}
+
 	// 检查消息大小，如果超过10MB则记录警告
-	if len(jsonData) > 10*1024*1024 {
-		fmt.Printf("⚠️ 响应消息过大 (%.2f MB)，可能会被拒绝\n", float64(len(jsonData))/(1024*1024))
+	if len(messageData) > 10*1024*1024 {
+		fmt.Printf("⚠️ 响应消息过大 (%.2f MB)，可能会被拒绝\n", float64(len(messageData))/(1024*1024))
 	}
 
 	// 设置较长的写入超时，以应对大消息
 	timeout := 5 * time.Second
-	if len(jsonData) > 1024*1024 {
+	if len(messageData) > 1024*1024 {
 		timeout = 30 * time.Second
 	}
 
 	w.conn.SetWriteDeadline(time.Now().Add(timeout))
-	if err := w.conn.WriteMessage(websocket.TextMessage, jsonData); err != nil {
+	if err := w.conn.WriteMessage(websocket.TextMessage, messageData); err != nil {
 		fmt.Printf("❌ 发送响应失败: %v\n", err)
 		w.connected = false
 	}
@@ -788,43 +939,59 @@ func StartWebSocketReporterWithConfig(Addr string, Secret string, Version string
 
 	fmt.Printf("🔗 WebSocket连接URL: %s\n", fullURL)
 
-	reporter := NewWebSocketReporter(fullURL)
+	reporter := NewWebSocketReporter(fullURL, Secret) // Pass Secret here
 	reporter.Start()
 	return reporter
 }
 
-// handlePing 处理ping诊断命令
-func (w *WebSocketReporter) handlePing(data interface{}) (PingResponse, error) {
+// handleTcpPing 处理TCP ping诊断命令
+func (w *WebSocketReporter) handleTcpPing(data interface{}) (TcpPingResponse, error) {
 	jsonData, err := json.Marshal(data)
 	if err != nil {
-		return PingResponse{}, fmt.Errorf("序列化ping数据失败: %v", err)
+		return TcpPingResponse{}, fmt.Errorf("序列化TCP ping数据失败: %v", err)
 	}
 
-	var req PingRequest
+	var req TcpPingRequest
 	if err := json.Unmarshal(jsonData, &req); err != nil {
-		return PingResponse{}, fmt.Errorf("解析ping请求失败: %v", err)
+		return TcpPingResponse{}, fmt.Errorf("解析TCP ping请求失败: %v", err)
 	}
 
 	// 验证IP地址格式
 	if net.ParseIP(req.IP) == nil && !isValidHostname(req.IP) {
-		return PingResponse{
+		return TcpPingResponse{
 			IP:           req.IP,
+			Port:         req.Port,
 			Success:      false,
 			ErrorMessage: "无效的IP地址或主机名",
 			RequestId:    req.RequestId,
 		}, nil
 	}
 
-	// 设置默认ping次数
+	// 验证端口范围
+	if req.Port <= 0 || req.Port > 65535 {
+		return TcpPingResponse{
+			IP:           req.IP,
+			Port:         req.Port,
+			Success:      false,
+			ErrorMessage: "无效的端口号，范围应为1-65535",
+			RequestId:    req.RequestId,
+		}, nil
+	}
+
+	// 设置默认值
 	if req.Count <= 0 {
 		req.Count = 4
 	}
+	if req.Timeout <= 0 {
+		req.Timeout = 5000 // 默认5秒超时
+	}
 
-	// 执行ping操作
-	avgTime, packetLoss, err := pingHost(req.IP, req.Count)
+	// 执行TCP ping操作
+	avgTime, packetLoss, err := tcpPingHost(req.IP, req.Port, req.Count, req.Timeout)
 
-	response := PingResponse{
+	response := TcpPingResponse{
 		IP:        req.IP,
+		Port:      req.Port,
 		RequestId: req.RequestId,
 	}
 
@@ -840,135 +1007,50 @@ func (w *WebSocketReporter) handlePing(data interface{}) (PingResponse, error) {
 	return response, nil
 }
 
-// pingHost 执行ping操作，返回平均延迟和丢包率
-func pingHost(ip string, count int) (float64, float64, error) {
-	var cmd *exec.Cmd
+// tcpPingHost 执行TCP连接测试，返回平均连接时间和失败率
+func tcpPingHost(ip string, port int, count int, timeoutMs int) (float64, float64, error) {
+	var totalTime float64
+	var successCount int
 
-	// 根据操作系统选择不同的ping命令
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("ping", "-n", strconv.Itoa(count), ip)
-	case "darwin", "linux":
-		cmd = exec.Command("ping", "-c", strconv.Itoa(count), ip)
-	default:
-		return 0, 0, fmt.Errorf("不支持的操作系统: %s", runtime.GOOS)
-	}
+	timeout := time.Duration(timeoutMs) * time.Millisecond
 
-	output, err := cmd.Output()
-	if err != nil {
-		return 0, 0, fmt.Errorf("ping命令执行失败: %v", err)
-	}
+	// 使用net.JoinHostPort来正确处理IPv4、IPv6和域名
+	// 它会自动为IPv6地址添加方括号
+	target := net.JoinHostPort(ip, fmt.Sprintf("%d", port))
 
-	// 解析ping输出
-	return parsePingOutput(string(output), runtime.GOOS)
-}
+	fmt.Printf("🔍 开始TCP ping测试: %s，次数: %d，超时: %dms\n", target, count, timeoutMs)
 
-// parsePingOutput 解析ping命令输出，提取平均延迟和丢包率
-func parsePingOutput(output, osType string) (float64, float64, error) {
-	lines := strings.Split(output, "\n")
+	for i := 0; i < count; i++ {
+		start := time.Now()
 
-	switch osType {
-	case "windows":
-		return parsePingOutputWindows(lines)
-	case "darwin", "linux":
-		return parsePingOutputUnix(lines)
-	default:
-		return 0, 0, fmt.Errorf("不支持的操作系统类型")
-	}
-}
+		// 创建带超时的TCP连接
+		conn, err := net.DialTimeout("tcp", target, timeout)
 
-// parsePingOutputWindows 解析Windows系统的ping输出
-func parsePingOutputWindows(lines []string) (float64, float64, error) {
-	var avgTime float64
-	var packetLoss float64
+		elapsed := time.Since(start)
 
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-
-		// 查找平均延迟 (例如: "最短 = 1ms，最长 = 2ms，平均 = 1ms")
-		if strings.Contains(line, "平均") && strings.Contains(line, "ms") {
-			parts := strings.Split(line, "平均 = ")
-			if len(parts) > 1 {
-				avgPart := strings.Split(parts[1], "ms")[0]
-				if avg, err := strconv.ParseFloat(avgPart, 64); err == nil {
-					avgTime = avg
-				}
-			}
+		if err != nil {
+			fmt.Printf("  第%d次连接失败: %v (%.2fms)\n", i+1, err, elapsed.Seconds()*1000)
+		} else {
+			fmt.Printf("  第%d次连接成功: %.2fms\n", i+1, elapsed.Seconds()*1000)
+			conn.Close()
+			totalTime += elapsed.Seconds() * 1000 // 转换为毫秒
+			successCount++
 		}
 
-		// 查找丢包率 (例如: "丢失 = 0 (0% 丢失)")
-		if strings.Contains(line, "丢失") && strings.Contains(line, "%") {
-			if strings.Contains(line, "(0%") {
-				packetLoss = 0
-			} else {
-				// 提取百分比
-				start := strings.Index(line, "(")
-				end := strings.Index(line, "%")
-				if start != -1 && end != -1 && start < end {
-					lossStr := line[start+1 : end]
-					if loss, err := strconv.ParseFloat(lossStr, 64); err == nil {
-						packetLoss = loss
-					}
-				}
-			}
+		// 如果不是最后一次，等待一下再进行下次测试
+		if i < count-1 {
+			time.Sleep(100 * time.Millisecond)
 		}
 	}
 
-	return avgTime, packetLoss, nil
-}
-
-// parsePingOutputUnix 解析Unix系统（Linux/macOS）的ping输出
-func parsePingOutputUnix(lines []string) (float64, float64, error) {
-	var avgTime float64
-	var packetLoss float64
-
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-
-		// 查找统计行 (例如: "4 packets transmitted, 4 received, 0% packet loss")
-		if strings.Contains(line, "packet loss") {
-			parts := strings.Split(line, "%")
-			if len(parts) > 0 {
-				// 查找百分比前的数字
-				lossStr := strings.Fields(parts[0])
-				if len(lossStr) > 0 {
-					if loss, err := strconv.ParseFloat(lossStr[len(lossStr)-1], 64); err == nil {
-						packetLoss = loss
-					}
-				}
-			}
-		}
-
-		// 查找往返时间统计 (例如: "round-trip min/avg/max/stddev = 0.123/0.456/0.789/0.012 ms")
-		if strings.Contains(line, "round-trip") && strings.Contains(line, "=") {
-			parts := strings.Split(line, "=")
-			if len(parts) > 1 {
-				times := strings.TrimSpace(parts[1])
-				times = strings.Split(times, " ")[0] // 去掉末尾的"ms"
-				timeValues := strings.Split(times, "/")
-				if len(timeValues) >= 2 {
-					if avg, err := strconv.ParseFloat(timeValues[1], 64); err == nil {
-						avgTime = avg
-					}
-				}
-			}
-		}
-
-		// macOS的格式可能不同，查找avg (例如: "min/avg/max/stddev = 0.123/0.456/0.789/0.012 ms")
-		if strings.Contains(line, "min/avg/max") && strings.Contains(line, "=") {
-			parts := strings.Split(line, "=")
-			if len(parts) > 1 {
-				times := strings.TrimSpace(parts[1])
-				times = strings.Split(times, " ")[0] // 去掉末尾的"ms"
-				timeValues := strings.Split(times, "/")
-				if len(timeValues) >= 2 {
-					if avg, err := strconv.ParseFloat(timeValues[1], 64); err == nil {
-						avgTime = avg
-					}
-				}
-			}
-		}
+	if successCount == 0 {
+		return 0, 100.0, fmt.Errorf("所有TCP连接尝试都失败")
 	}
+
+	avgTime := totalTime / float64(successCount)
+	packetLoss := float64(count-successCount) / float64(count) * 100
+
+	fmt.Printf("✅ TCP ping完成: 平均连接时间 %.2fms，失败率 %.1f%%\n", avgTime, packetLoss)
 
 	return avgTime, packetLoss, nil
 }

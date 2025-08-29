@@ -1,5 +1,7 @@
 package com.admin.common.dto;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import lombok.Data;
 import javax.validation.constraints.NotBlank;
 import javax.validation.constraints.NotNull;
@@ -26,9 +28,17 @@ public class TunnelUpdateDto {
     @DecimalMax(value = "100.0", message = "流量倍率不能大于100.0")
     private BigDecimal trafficRatio;
 
+    @NotBlank
+    private String protocol;
+
     // TCP监听地址
+    @NotBlank
     private String tcpListenAddr;
     
     // UDP监听地址
+    @NotBlank
     private String udpListenAddr;
+
+    @TableField(updateStrategy = FieldStrategy.IGNORED)
+    private String interfaceName;
 } 

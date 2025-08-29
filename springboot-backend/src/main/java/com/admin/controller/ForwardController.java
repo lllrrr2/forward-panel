@@ -4,7 +4,6 @@ import com.admin.common.aop.LogAnnotation;
 import com.admin.common.annotation.RequireRole;
 import com.admin.common.dto.ForwardDto;
 import com.admin.common.dto.ForwardUpdateDto;
-import com.admin.common.dto.PageDto;
 import com.admin.common.lang.R;
 import com.admin.service.ForwardService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,6 +25,8 @@ import java.util.Map;
 @RequestMapping("/api/v1/forward")
 public class ForwardController extends BaseController {
 
+    @Autowired
+    private ForwardService forwardService;
 
     @LogAnnotation
     @PostMapping("/create")
@@ -73,5 +74,27 @@ public class ForwardController extends BaseController {
         return forwardService.resumeForward(id);
     }
 
+    /**
+     * 转发诊断功能
+     * @param params 包含forwardId的参数
+     * @return 诊断结果
+     */
+    @LogAnnotation
+    @PostMapping("/diagnose")
+    public R diagnoseForward(@RequestBody Map<String, Object> params) {
+        Long forwardId = Long.valueOf(params.get("forwardId").toString());
+        return forwardService.diagnoseForward(forwardId);
+    }
+
+    /**
+     * 更新转发排序
+     * @param params 包含forwards数组的参数，每个元素包含id和inx
+     * @return 更新结果
+     */
+    @LogAnnotation
+    @PostMapping("/update-order")
+    public R updateForwardOrder(@RequestBody Map<String, Object> params) {
+        return forwardService.updateForwardOrder(params);
+    }
 
 }

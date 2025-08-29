@@ -4,6 +4,7 @@ import Network from './network';
 export interface LoginData {
   username: string;
   password: string;
+  captchaId: string;
 }
 
 export interface LoginResponse {
@@ -28,6 +29,10 @@ export const getNodeList = () => Network.post("/node/list");
 export const updateNode = (data: any) => Network.post("/node/update", data);
 export const deleteNode = (id: number) => Network.post("/node/delete", { id });
 export const getNodeInstallCommand = (id: number) => Network.post("/node/install", { id });
+export const checkNodeStatus = (nodeId?: number) => {
+  const params = nodeId ? { nodeId } : {};
+  return Network.post("/node/check-status", params);
+};
 
 // 隧道CRUD操作 - 全部使用POST请求
 export const createTunnel = (data: any) => Network.post("/tunnel/create", data);
@@ -41,7 +46,6 @@ export const diagnoseTunnel = (tunnelId: number) => Network.post("/tunnel/diagno
 export const assignUserTunnel = (data: any) => Network.post("/tunnel/user/assign", data);
 export const getUserTunnelList = (queryData: any = {}) => Network.post("/tunnel/user/list", queryData);
 export const removeUserTunnel = (params: any) => Network.post("/tunnel/user/remove", params);
-export const updateUserTunnelFlow = (params: any) => Network.post("/tunnel/user/updateFlow", params);
 export const updateUserTunnel = (data: any) => Network.post("/tunnel/user/update", data);
 export const userTunnel = () => Network.post("/tunnel/user/tunnel");
 
@@ -56,6 +60,12 @@ export const forceDeleteForward = (id: number) => Network.post("/forward/force-d
 export const pauseForwardService = (forwardId: number) => Network.post("/forward/pause", { id: forwardId });
 export const resumeForwardService = (forwardId: number) => Network.post("/forward/resume", { id: forwardId });
 
+// 转发诊断操作
+export const diagnoseForward = (forwardId: number) => Network.post("/forward/diagnose", { forwardId });
+
+// 转发排序操作
+export const updateForwardOrder = (data: { forwards: Array<{ id: number; inx: number }> }) => Network.post("/forward/update-order", data);
+
 // 限速规则CRUD操作 - 全部使用POST请求
 export const createSpeedLimit = (data: any) => Network.post("/speed-limit/create", data);
 export const getSpeedLimitList = () => Network.post("/speed-limit/list");
@@ -63,4 +73,19 @@ export const updateSpeedLimit = (data: any) => Network.post("/speed-limit/update
 export const deleteSpeedLimit = (id: number) => Network.post("/speed-limit/delete", { id });
 
 // 修改密码接口
-export const updatePassword = (data: any) => Network.post("/user/updatePassword", data); 
+export const updatePassword = (data: any) => Network.post("/user/updatePassword", data);
+
+// 重置流量接口
+export const resetUserFlow = (data: { id: number; type: number }) => Network.post("/user/reset", data);
+
+// 网站配置相关接口
+export const getConfigs = () => Network.post("/config/list");
+export const getConfigByName = (name: string) => Network.post("/config/get", { name });
+export const updateConfigs = (configMap: Record<string, string>) => Network.post("/config/update", configMap);
+export const updateConfig = (name: string, value: string) => Network.post("/config/update-single", { name, value });
+
+
+// 验证码相关接口
+export const checkCaptcha = () => Network.post("/captcha/check");
+export const generateCaptcha = () => Network.post(`/captcha/generate`);
+export const verifyCaptcha = (data: { captchaId: string; trackData: string }) => Network.post("/captcha/verify", data); 

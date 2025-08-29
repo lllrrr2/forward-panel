@@ -1,6 +1,6 @@
-# 转发面板
+# 哆啦A梦转发面板
 
-本项目基于 [go-gost/gost](https://github.com/go-gost/gost) 和 [go-gost/x](https://github.com/go-gost/x) 两个开源库，实现了转发面板。
+本项目基于 [go-gost/gost](https://github.com/go-gost/gost) 和 [go-gost/x](https://.com/go-gost/x) 两个开源库，实现了转发面板。
 ---
 ## 文档地址
 - [文档地址](https://tes.cc)
@@ -73,9 +73,8 @@
 ### Docker Compose部署
 #### 快速部署
 
-不在提供gitee 自行解决github访问问题
 ```bash
-curl -L https://file.tes.cc/bqlpfy/forward-panel/refs/heads/main/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
+curl -L https://raw.githubusercontent.com/bqlpfy/forward-panel/refs/heads/main/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
 
 ```
 
@@ -101,6 +100,20 @@ curl -L https://file.tes.cc/bqlpfy/forward-panel/refs/heads/main/panel_install.s
 - 服务器因使用本项目被入侵、渗透、滥用导致的数据泄露、资源消耗或损失；
 - 因违反当地法律法规所产生的任何法律责任。
 
-**作者对因使用本项目所造成的任何直接或间接损失概不负责，也不提供任何形式的担保或技术支持。**
+本项目为开源流量转发工具，仅供合法用途。  
+使用者应确保其使用行为符合所在国家或地区的法律法规。
+
+作者不对因使用本项目导致的任何法律责任、经济损失或其他后果承担责任。  
+禁止将本项目用于任何违法或未经授权的行为，包括但不限于网络攻击、数据窃取、非法访问等。
+
+如不同意上述条款，请勿使用本项目。
+
+作者对因使用本项目所造成的任何直接或间接损失概不负责，也不提供任何形式的担保或技术支持。
 
 请确保在合法、合规、安全的前提下使用本项目。
+---
+
+**⭐ 如果这个项目对您有帮助，请给个 Star 支持一下！**
+
+[![Star History Chart](https://api.star-history.com/svg?repos=bqlpfy/forward-panel&type=Date)](https://www.star-history.com/#bqlpfy/forward-panel&Date)
+

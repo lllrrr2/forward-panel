@@ -3,11 +3,7 @@ package com.admin.controller;
 
 import com.admin.common.aop.LogAnnotation;
 import com.admin.common.annotation.RequireRole;
-import com.admin.common.dto.ChangePasswordDto;
-import com.admin.common.dto.LoginDto;
-import com.admin.common.dto.PageDto;
-import com.admin.common.dto.UserDto;
-import com.admin.common.dto.UserUpdateDto;
+import com.admin.common.dto.*;
 import com.admin.common.lang.R;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
@@ -44,12 +40,8 @@ public class UserController extends BaseController {
     @LogAnnotation
     @RequireRole
     @PostMapping("/list")
-    public R readAll(@RequestBody(required = false) PageDto pageDto) {
-        // 如果没有传分页参数，使用默认值
-        if (pageDto == null) {
-            pageDto = new PageDto();
-        }
-        return userService.getAllUsers(pageDto);
+    public R readAll() {
+        return userService.getAllUsers();
     }
 
     @LogAnnotation
@@ -78,4 +70,14 @@ public class UserController extends BaseController {
     public R updatePassword(@Validated @RequestBody ChangePasswordDto changePasswordDto) {
         return userService.updatePassword(changePasswordDto);
     }
+
+    @LogAnnotation
+    @RequireRole
+    @PostMapping("/reset")
+    public R reset(@Validated @RequestBody ResetFlowDto resetFlowDto) {
+        return userService.reset(resetFlowDto);
+    }
+
+
+
 }

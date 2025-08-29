@@ -1,57 +1,92 @@
-import { Route, Routes, Navigate, useNavigate } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { Route, Routes } from "react-router-dom";
+import { useEffect } from "react";
 
 import IndexPage from "@/pages/index";
 import ChangePasswordPage from "@/pages/change-password";
 import DashboardPage from "@/pages/dashboard";
 import ForwardPage from "@/pages/forward";
+import TunnelPage from "@/pages/tunnel";
+import NodePage from "@/pages/node";
+import UserPage from "@/pages/user";
 import LimitPage from "@/pages/limit";
-import PageWrapper from "@/components/page-wrapper";
+import ConfigPage from "@/pages/config";
+
 import { isLoggedIn } from "@/utils/auth";
+import { siteConfig } from "@/config/site";
 
-// 路由保护组件 - 使用useNavigate避免循环渲染
+// 简化的路由保护组件 - 使用浏览器重定向避免React循环
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
-  const [checking, setChecking] = useState(true);
-  const [authenticated, setAuthenticated] = useState(false);
-  const navigate = useNavigate();
-
+  const authenticated = isLoggedIn();
+  
   useEffect(() => {
-    const checkAuth = () => {
-      const loggedIn = isLoggedIn();
-      
-      if (!loggedIn) {
-        // 如果未登录，直接导航到登录页
-        navigate('/', { replace: true });
-        return;
-      }
-      
-      setAuthenticated(true);
-      setChecking(false);
-    };
+    if (!authenticated) {
+      // 使用浏览器原生重定向，避免React渲染循环
+      window.location.replace('/');
+    }
+  }, [authenticated]);
 
-    checkAuth();
-  }, [navigate]);
-
-  if (checking) {
+  if (!authenticated) {
     return (
       <div className="flex items-center justify-center min-h-screen">
-        <div className="text-lg">检查登陆状态...</div>
+        <div className="text-lg">重定向中...</div>
       </div>
     );
   }
 
-  return authenticated ? <>{children}</> : null;
+  return <>{children}</>;
+};
+
+
+// 登录页面路由组件 - 已登录则重定向到dashboard
+const LoginRoute = () => {
+  const authenticated = isLoggedIn();
+  
+  useEffect(() => {
+    if (authenticated) {
+      // 使用浏览器原生重定向
+      window.location.replace('/dashboard');
+    }
+  }, [authenticated]);
+  
+  if (authenticated) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <div className="text-lg">重定向中...</div>
+      </div>
+    );
+  }
+  
+  return <IndexPage />;
 };
 
 function App() {
+  // 立即设置页面标题（使用已从缓存读取的配置）
+  useEffect(() => {
+    document.title = siteConfig.name;
+    
+    // 异步检查是否有配置更新
+    const checkTitleUpdate = async () => {
+      try {
+        // 引入必要的函数
+        const { getCachedConfig } = await import('@/config/site');
+        const cachedAppName = await getCachedConfig('app_name');
+        if (cachedAppName && cachedAppName !== document.title) {
+          document.title = cachedAppName;
+        }
+      } catch (error) {
+        console.warn('检查标题更新失败:', error);
+      }
+    };
+
+    // 延迟检查，避免阻塞初始渲染
+    const timer = setTimeout(checkTitleUpdate, 100);
+
+    return () => clearTimeout(timer);
+  }, []);
+
   return (
     <Routes>
-      <Route 
-        path="/" 
-        element={
-          isLoggedIn() ? <Navigate to="/dashboard" replace /> : <IndexPage />
-        } 
-      />
+      <Route path="/" element={<LoginRoute />} />
       <Route 
         path="/change-password" 
         element={
@@ -80,9 +115,7 @@ function App() {
         path="/tunnel" 
         element={
           <ProtectedRoute>
-            <PageWrapper title="隧道管理" description="此页面正在开发中...">
-              <div></div>
-            </PageWrapper>
+            <TunnelPage />
           </ProtectedRoute>
         } 
       />
@@ -90,9 +123,7 @@ function App() {
         path="/node" 
         element={
           <ProtectedRoute>
-            <PageWrapper title="节点监控" description="此页面正在开发中...">
-              <div></div>
-            </PageWrapper>
+            <NodePage />
           </ProtectedRoute>
         } 
       />
@@ -100,9 +131,7 @@ function App() {
         path="/user" 
         element={
           <ProtectedRoute>
-            <PageWrapper title="用户管理" description="此页面正在开发中...">
-              <div></div>
-            </PageWrapper>
+            <UserPage />
           </ProtectedRoute>
         } 
       />
@@ -111,6 +140,14 @@ function App() {
         element={
           <ProtectedRoute>
             <LimitPage />
+          </ProtectedRoute>
+        } 
+      />
+      <Route 
+        path="/config" 
+        element={
+          <ProtectedRoute>
+            <ConfigPage />
           </ProtectedRoute>
         } 
       />

@@ -1,44 +1,32 @@
 package com.admin.service.impl;
 
+import cloud.tianai.captcha.application.ImageCaptchaApplication;
+import cloud.tianai.captcha.spring.plugins.secondary.SecondaryVerificationApplication;
 import cn.hutool.core.map.MapUtil;
 import cn.hutool.core.util.StrUtil;
-import com.admin.common.dto.ChangePasswordDto;
-import com.admin.common.dto.LoginDto;
-import com.admin.common.dto.PageDto;
-import com.admin.common.dto.UserDto;
-import com.admin.common.dto.UserUpdateDto;
-import com.admin.common.dto.UserPackageDto;
-import com.admin.common.dto.GostDto;
+import com.admin.common.dto.*;
 import com.admin.common.lang.R;
-import com.admin.common.task.DelayQueueManager;
-import com.admin.common.task.DelayTask;
-import com.admin.common.task.TaskBase;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.Md5Util;
-import com.admin.entity.Forward;
-import com.admin.entity.Node;
-import com.admin.entity.Tunnel;
-import com.admin.entity.User;
-import com.admin.entity.UserTunnel;
+import com.admin.entity.*;
 import com.admin.mapper.ForwardMapper;
 import com.admin.mapper.UserMapper;
 import com.admin.mapper.UserTunnelMapper;
-import com.admin.service.NodeService;
-import com.admin.service.TunnelService;
-import com.admin.service.UserService;
-import com.admin.service.UserTunnelService;
+import com.admin.service.*;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * <p>
@@ -59,7 +47,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     /** 用户角色常量 */
     private static final int ADMIN_ROLE_ID = 0;        // 管理员角色ID
     private static final int USER_ROLE_ID = 1;         // 普通用户角色ID
-    private static final long ADMIN_USER_ID = 1L;      // 管理员用户ID
     
     /** 用户状态常量 */
     private static final int USER_STATUS_ACTIVE = 1;   // 用户启用状态
@@ -83,12 +70,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     private static final String ERROR_USERNAME_EXISTS = "用户名已存在";
     private static final String ERROR_USERNAME_TAKEN = "用户名已被其他用户使用";
     private static final String ERROR_CANNOT_DELETE_ADMIN = "不能删除管理员用户";
+    private static final String ERROR_CANNOT_UPDATE_ADMIN = "不能修改管理员用户信息";
     private static final String ERROR_USER_NOT_LOGGED_IN = "用户未登录或token无效";
     private static final String ERROR_GET_PACKAGE_INFO_FAILED = "获取套餐信息失败";
     private static final String ERROR_CURRENT_PASSWORD_WRONG = "当前密码错误";
     private static final String ERROR_PASSWORD_NOT_MATCH = "新密码和确认密码不匹配";
-    private static final String SUCCESS_PASSWORD_UPDATE = "密码修改成功";
-    
+
     /** 默认账号密码 */
     private static final String DEFAULT_USERNAME = "admin_user";
     private static final String DEFAULT_PASSWORD = "admin_user";
@@ -123,30 +110,47 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     UserTunnelService userTunnelService;
 
     @Resource
-    private DelayQueueManager delayQueueManager;
+    ViteConfigService viteConfigService;
+
+    @Resource
+    StatisticsFlowService statisticsFlowService;
+
+    @Resource
+    private ImageCaptchaApplication application;
 
     // ========== 公共接口实现 ==========
 
     /**
      * 用户登录
-     * 验证用户名密码，检查账户状态，生成JWT令牌
+     * 验证验证码、用户名密码，检查账户状态，生成JWT令牌
      * 
      * @param loginDto 登录数据传输对象
      * @return 登录结果响应，包含令牌和用户信息
      */
     @Override
     public R login(LoginDto loginDto) {
-        // 1. 验证用户凭据
+
+        // 1. 验证验证码
+        ViteConfig viteConfig = viteConfigService.getOne(new QueryWrapper<ViteConfig>().eq("name", "captcha_enabled"));
+        if (viteConfig != null && Objects.equals(viteConfig.getValue(), "true")) {
+            if (StringUtils.isBlank(loginDto.getCaptchaId())) return R.err("验证码校验失败");
+            boolean valid = ((SecondaryVerificationApplication) application).secondaryVerification(loginDto.getCaptchaId());
+            if (!valid)  return R.err("验证码校验失败");
+        }
+
+
+
+        // 2. 验证用户凭据
         LoginValidationResult validationResult = validateUserCredentials(loginDto);
         if (validationResult.isHasError()) {
             return R.err(validationResult.getErrorMessage());
         }
 
-        // 2. 生成令牌并返回用户信息
+        // 3. 生成令牌并返回用户信息
         User user = validationResult.getUser();
         String token = JwtUtil.generateToken(user);
         
-        // 3. 检查是否使用默认账号密码
+        // 4. 检查是否使用默认账号密码
         boolean requirePasswordChange = isDefaultCredentials(loginDto.getUsername(), loginDto.getPassword());
         
         return R.ok(MapUtil.builder()
@@ -178,7 +182,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         
         if (result) {
             // 3. 添加到期时间延时任务
-            scheduleUserExpirationTask(user);
             return R.ok(SUCCESS_CREATE_MSG);
         } else {
             return R.err(ERROR_CREATE_FAILED);
@@ -188,21 +191,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     /**
      * 获取所有用户（分页）
      * 支持关键字搜索，排除管理员用户，清除密码信息
-     * 
-     * @param pageDto 分页查询数据传输对象
+     *
      * @return 分页用户列表响应
      */
     @Override
-    public R getAllUsers(PageDto pageDto) {
-        // 1. 构建分页查询
-        Page<User> page = new Page<>(pageDto.getCurrent(), pageDto.getSize());
-        QueryWrapper<User> queryWrapper = buildUserQueryWrapper(pageDto);
-        
-        // 2. 执行查询并处理结果
-        Page<User> userPage = this.page(page, queryWrapper);
-        clearUserPasswords(userPage.getRecords());
-        
-        return R.ok(userPage);
+    public R getAllUsers() {
+        return R.ok(this.list(new QueryWrapper<User>().ne("role_id", ADMIN_ROLE_ID)));
     }
 
     /**
@@ -225,14 +219,18 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             return usernameValidationResult;
         }
 
+        // 3. 验证更新条件
+        R updateValidationResult = validateUserUpdate(userUpdateDto.getId());
+        if (updateValidationResult.getCode() != 0) {
+            return updateValidationResult;
+        }
 
         // 4. 构建更新实体并保存
-        User user = buildUpdateUserEntity(userUpdateDto);
-        boolean result = this.updateById(user);
+        User updateUser = buildUpdateUserEntity(userUpdateDto);
+        boolean result = this.updateById(updateUser);
         
         if (result) {
             // 5. 处理到期时间延时任务
-            handleUserExpirationTaskUpdate(user);
             return R.ok(SUCCESS_UPDATE_MSG);
         } else {
             return R.err(ERROR_UPDATE_FAILED);
@@ -257,7 +255,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         try {
             // 2. 级联删除用户相关数据
             deleteUserRelatedData(id);
-            delayQueueManager.remove("user_exp_" + id);
+            statisticsFlowService.remove(new QueryWrapper<StatisticsFlow>().eq("user_id", id));
             // 3. 删除用户
             boolean result = this.removeById(id);
             return result ? R.ok(SUCCESS_DELETE_MSG) : R.err(ERROR_DELETE_FAILED);
@@ -345,7 +343,26 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
     }
 
+    @Override
+    public R reset(ResetFlowDto resetFlowDto) {
+        if (resetFlowDto.getType() == 1){ // 清零账号流量
+            User user = this.getById(resetFlowDto.getId());
+            if (user == null) return R.err(ERROR_USER_NOT_FOUND);
+            user.setInFlow(0L);
+            user.setOutFlow(0L);
+            this.updateById(user);
+        }else { // 清零隧道流量
+            UserTunnel tunnel = userTunnelService.getById(resetFlowDto.getId());
+            if (tunnel == null) return R.err("隧道不存在");
+            tunnel.setInFlow(0L);
+            tunnel.setOutFlow(0L);
+            userTunnelService.updateById(tunnel);
+        }
+        return R.ok();
+    }
+
     // ========== 私有辅助方法 ==========
+
 
     /**
      * 验证用户登录凭据
@@ -428,39 +445,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return user;
     }
 
-    /**
-     * 构建用户查询条件
-     * 
-     * @param pageDto 分页查询DTO
-     * @return 查询条件包装器
-     */
-    private QueryWrapper<User> buildUserQueryWrapper(PageDto pageDto) {
-        QueryWrapper<User> queryWrapper = new QueryWrapper<>();
-        
-        // 关键字搜索
-        if (StrUtil.isNotBlank(pageDto.getKeyword())) {
-            queryWrapper.and(wrapper -> wrapper
-                .like("user", pageDto.getKeyword())
-            );
-        }
-        
-        // 排除管理员用户
-        queryWrapper.ne("id", ADMIN_USER_ID);
-        
-        // 按更新时间降序排列
-        queryWrapper.orderByDesc("updated_time");
-        
-        return queryWrapper;
-    }
 
-    /**
-     * 清除用户列表中的密码信息
-     * 
-     * @param users 用户列表
-     */
-    private void clearUserPasswords(List<User> users) {
-        users.forEach(user -> user.setPwd(null));
-    }
 
     /**
      * 检查用户是否存在
@@ -509,6 +494,25 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
         if (user.getRoleId() == ADMIN_ROLE_ID) {
             return R.err(ERROR_CANNOT_DELETE_ADMIN);
+        }
+
+        return R.ok();
+    }
+
+    /**
+     * 验证用户更新条件
+     * 
+     * @param userId 用户ID
+     * @return 验证结果响应
+     */
+    private R validateUserUpdate(Long userId) {
+        User user = this.getById(userId);
+        if (user == null) {
+            return R.err(ERROR_USER_NOT_FOUND);
+        }
+
+        if (user.getRoleId() == ADMIN_ROLE_ID) {
+            return R.err(ERROR_CANNOT_UPDATE_ADMIN);
         }
 
         return R.ok();
@@ -666,16 +670,20 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         UserPackageDto.UserInfoDto userInfo = buildUserInfoDto(user);
         
         // 2. 获取隧道权限详情
-        List<UserPackageDto.UserTunnelDetailDto> tunnelPermissions = getTunnelPermissions(user.getId(), roleId);
+        List<UserPackageDto.UserTunnelDetailDto> tunnelPermissions = getTunnelPermissions(user.getId());
         
         // 3. 获取转发详情
         List<UserPackageDto.UserForwardDetailDto> forwards = userMapper.getUserForwardDetails(user.getId().intValue());
+
+        // 4. 查询最近24小时流量信息，没有的补0
+        List<StatisticsFlow> statisticsFlows = getLast24HoursFlowStatistics(user.getId());
         
-        // 4. 构造返回结果
+        // 5. 构造返回结果
         UserPackageDto packageDto = new UserPackageDto();
         packageDto.setUserInfo(userInfo);
         packageDto.setTunnelPermissions(tunnelPermissions);
         packageDto.setForwards(forwards);
+        packageDto.setStatisticsFlows(statisticsFlows);
         
         return packageDto;
     }
@@ -706,55 +714,80 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
      * 获取隧道权限详情
      * 
      * @param userId 用户ID
-     * @param roleId 角色ID
      * @return 隧道权限详情列表
      */
-    private List<UserPackageDto.UserTunnelDetailDto> getTunnelPermissions(Long userId, Integer roleId) {
-        if (roleId != null && roleId == ADMIN_ROLE_ID) {
-            return userMapper.getAllTunnelsForAdmin();
-        } else {
-            return userMapper.getUserTunnelDetails(userId.intValue());
+    private List<UserPackageDto.UserTunnelDetailDto> getTunnelPermissions(Long userId) {
+        return userMapper.getUserTunnelDetails(userId.intValue());
+    }
+
+    /**
+     * 获取用户最近24小时的流量统计数据，没有数据的时间点补0
+     * 
+     * @param userId 用户ID
+     * @return 最近24小时流量统计列表
+     */
+    private List<StatisticsFlow> getLast24HoursFlowStatistics(Long userId) {
+        // 按ID倒序查最近24条记录（ID越大越新，时间就是23:00, 22:00, 21:00...这样倒序）
+        List<StatisticsFlow> recentFlows = statisticsFlowService.list(
+                new QueryWrapper<StatisticsFlow>()
+                        .eq("user_id", userId)
+                        .orderByDesc("id")
+                        .last("LIMIT 24")
+        );
+
+        List<StatisticsFlow> result = new ArrayList<>(recentFlows);
+
+        // 如果查出来的记录不足24条，需要补0和对应的时间
+        if (result.size() < 24) {
+            // 获取最早记录的时间，继续往前推
+            int startHour = getCurrentHour();
+            if (!result.isEmpty()) {
+                // 从最后一条记录的时间继续往前推
+                String lastTime = result.get(result.size() - 1).getTime();
+                startHour = parseHour(lastTime) - 1;
+            }
+
+            // 补0到24条
+            while (result.size() < 24) {
+                if (startHour < 0) startHour = 23; // 跨天处理
+
+                StatisticsFlow emptyFlow = new StatisticsFlow();
+                emptyFlow.setUserId(userId);
+                emptyFlow.setFlow(0L);
+                emptyFlow.setTotalFlow(0L);
+                emptyFlow.setTime(String.format("%02d:00", startHour));
+                result.add(emptyFlow);
+
+                startHour--;
+            }
         }
+
+        log.info("用户 {} 获取到 {} 条实际记录，补齐为 {} 条24小时记录", userId, recentFlows.size(), result.size());
+        return result;
+
     }
 
     /**
-     * 安排用户到期延时任务
-     * 
-     * @param user 用户对象
+     * 获取当前小时（0-23）
      */
-    private void scheduleUserExpirationTask(User user) {
-        // 取消已存在的延时任务（如果有）
-        delayQueueManager.remove("user_exp_" + user.getId());
-
-        // 创建新的延时任务
-        TaskBase taskBase = new TaskBase(user.getId().toString());
-        taskBase.setType("1"); // 账号到期延迟任务
-
-        long delayTime = user.getExpTime() - System.currentTimeMillis();
-        DelayTask delayTask = new DelayTask(taskBase, delayTime);
-
-        delayQueueManager.put(delayTask);
+    private int getCurrentHour() {
+        return java.time.LocalDateTime.now().getHour();
     }
 
     /**
-     * 处理用户到期时间更新的延时任务
-     * 
-     * @param newUser 新用户信息
+     * 解析时间字符串获取小时数
      */
-    private void handleUserExpirationTaskUpdate(User newUser) {
-        String taskId = "user_exp_" + newUser.getId();
-
-        // 先取消原有的延时任务
-        delayQueueManager.remove(taskId);
-
-        TaskBase taskBase = new TaskBase(newUser.getId().toString());
-        taskBase.setType("1"); // 账号到期延迟任务
-
-        long delayTime = newUser.getExpTime() - System.currentTimeMillis();
-        DelayTask delayTask = new DelayTask(taskBase, delayTime);
-
-        delayQueueManager.put(delayTask);
+    private int parseHour(String timeStr) {
+        try {
+            if (timeStr != null && timeStr.contains(":")) {
+                return Integer.parseInt(timeStr.split(":")[0]);
+            }
+        } catch (Exception e) {
+            // 解析失败，返回当前小时
+        }
+        return getCurrentHour();
     }
+
 
     // ========== 内部数据类 ==========
 
