@@ -3,8 +3,9 @@ import { Button } from "@heroui/button";
 import { Modal, ModalContent, ModalHeader, ModalBody } from "@heroui/modal";
 import { useState, useEffect } from "react";
 import toast from 'react-hot-toast';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 
-import AdminLayout from "@/layouts/admin";
+
 import { getUserPackageInfo } from "@/api";
 
 interface UserInfo {
@@ -48,11 +49,21 @@ interface AddressItem {
   copying: boolean;
 }
 
+interface StatisticsFlow {
+  id: number;
+  userId: number;
+  flow: number;
+  totalFlow: number;
+  time: string;
+}
+
 export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [userInfo, setUserInfo] = useState<UserInfo>({} as UserInfo);
   const [userTunnels, setUserTunnels] = useState<UserTunnel[]>([]);
   const [forwardList, setForwardList] = useState<Forward[]>([]);
+  const [statisticsFlows, setStatisticsFlows] = useState<StatisticsFlow[]>([]);
+  const [isAdmin, setIsAdmin] = useState(false);
   
   const [addressModalOpen, setAddressModalOpen] = useState(false);
   const [addressModalTitle, setAddressModalTitle] = useState('');
@@ -154,6 +165,11 @@ export default function DashboardPage() {
     setUserInfo({} as UserInfo);
     setUserTunnels([]);
     setForwardList([]);
+    setStatisticsFlows([]);
+    
+    // 检查用户是否是管理员
+    const adminStatus = localStorage.getItem('admin');
+    setIsAdmin(adminStatus === 'true');
     
     loadPackageData();
     localStorage.setItem('e', '/dashboard');
@@ -168,6 +184,7 @@ export default function DashboardPage() {
         setUserInfo(data.userInfo || {});
         setUserTunnels(data.tunnelPermissions || []);
         setForwardList(data.forwards || []);
+        setStatisticsFlows(data.statisticsFlows || []);
         
         // 检查有效期并显示通知
         checkExpirationNotifications(data.userInfo, data.tunnelPermissions || []);
@@ -206,6 +223,33 @@ export default function DashboardPage() {
     }
     return value.toString();
   };
+
+  // 处理24小时流量统计数据
+  const processFlowChartData = () => {
+    // 生成最近24小时的时间数组（从当前小时往前推24小时）
+    const now = new Date();
+    const hours: string[] = [];
+    for (let i = 23; i >= 0; i--) {
+      const time = new Date(now.getTime() - i * 60 * 60 * 1000);
+      const hourString = time.getHours().toString().padStart(2, '0') + ':00';
+      hours.push(hourString);
+    }
+
+    // 创建数据映射
+    const flowMap = new Map<string, number>();
+    statisticsFlows.forEach(item => {
+      flowMap.set(item.time, item.flow || 0);
+    });
+
+    // 生成图表数据，没有数据的小时显示为0
+    return hours.map(hour => ({
+      time: hour,
+      flow: flowMap.get(hour) || 0,
+      // 格式化显示用的流量值
+      formattedFlow: formatFlow(flowMap.get(hour) || 0)
+    }));
+  };
+
 
   const getExpStatus = (expTime?: string) => {
     if (!expTime) return { 
@@ -258,6 +302,7 @@ export default function DashboardPage() {
   };
 
   const calculateUserTotalUsedFlow = (): number => {
+    // 后端已按计费类型处理流量，前端直接使用入站+出站总和
     return (userInfo.inFlow || 0) + (userInfo.outFlow || 0);
   };
 
@@ -313,11 +358,8 @@ export default function DashboardPage() {
     if (!tunnel) return 0;
     const inFlow = tunnel.inFlow || 0;
     const outFlow = tunnel.outFlow || 0;
-    if (tunnel.tunnelFlow === 1) {
-      return outFlow;
-    } else {
-      return inFlow + outFlow;
-    }
+    // 后端已按计费类型处理流量，前端直接使用入站+出站总和
+    return inFlow + outFlow;
   };
 
   const calculateTunnelFlowPercentage = (tunnel: UserTunnel): number => {
@@ -341,7 +383,8 @@ export default function DashboardPage() {
   };
 
   const formatResetTime = (resetDay?: number): string => {
-    if (!resetDay) return '';
+    if (resetDay === undefined || resetDay === null) return '';
+    if (resetDay === 0) return '不重置';
     
     const now = new Date();
     const currentDay = now.getDate();
@@ -441,7 +484,7 @@ export default function DashboardPage() {
     const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
     
     if (ips.length <= 1) {
-      copyToClipboard(formatInAddress(ipString, port), title);
+              copyToClipboard(formatInAddress(ipString, port));
       return;
     }
     
@@ -471,7 +514,7 @@ export default function DashboardPage() {
     const addresses = remoteAddr.split(',').map(addr => addr.trim()).filter(addr => addr);
     
     if (addresses.length <= 1) {
-      copyToClipboard(remoteAddr, title);
+              copyToClipboard(remoteAddr);
       return;
     }
     
@@ -489,7 +532,7 @@ export default function DashboardPage() {
     setAddressModalOpen(true);
   };
 
-  const copyToClipboard = async (text: string, label: string = '内容') => {
+  const copyToClipboard = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       toast.success(`已复制`);
@@ -503,7 +546,7 @@ export default function DashboardPage() {
       setAddressList(prev => prev.map(item => 
         item.id === addressItem.id ? { ...item, copying: true } : item
       ));
-      await copyToClipboard(addressItem.address, '地址');
+      await copyToClipboard(addressItem.address);
     } catch (error) {
       toast.error('复制失败');
     } finally {
@@ -516,44 +559,36 @@ export default function DashboardPage() {
   const copyAllAddresses = async () => {
     if (addressList.length === 0) return;
     const allAddresses = addressList.map(item => item.address).join('\n');
-    await copyToClipboard(allAddresses, '所有地址');
+    await copyToClipboard(allAddresses);
   };
 
   const calculateForwardBillingFlow = (forward: Forward): number => {
     if (!forward) return 0;
     
-    const tunnel = userTunnels.find(t => t.tunnelId === forward.tunnelId);
-    if (!tunnel) {
-      return (forward.inFlow || 0) + (forward.outFlow || 0);
-    }
-    
     const inFlow = forward.inFlow || 0;
     const outFlow = forward.outFlow || 0;
     
-    if (tunnel.tunnelFlow === 1) {
-      return outFlow;
-    } else {
-      return inFlow + outFlow;
-    }
+    // 后端已按计费类型处理流量，前端直接使用入站+出站总和
+    return inFlow + outFlow;
   };
 
       if (loading) {
       return (
-        <AdminLayout>
+        
           <div className="px-3 lg:px-6 flex-grow pt-2 lg:pt-4">
             <div className="flex items-center justify-center h-64">
               <div className="flex items-center gap-3">
-                <div className="animate-spin h-5 w-5 border-2 border-primary border-t-transparent rounded-full"></div>
+                <div className="animate-spin h-5 w-5 border-2 border-gray-200 dark:border-gray-700 border-t-gray-600 dark:border-t-gray-300 rounded-full"></div>
                 <span className="text-default-600">正在加载数据...</span>
               </div>
             </div>
           </div>
-        </AdminLayout>
+        
       );
     }
 
       return (
-      <AdminLayout>
+      
         <div className="px-3 lg:px-6 py-2 lg:py-4">
 
                           {/* 响应式统计卡片 */}
@@ -592,7 +627,7 @@ export default function DashboardPage() {
                      <p className="text-xs text-default-500 truncate">
                        {userInfo.flow === 99999 ? '无限制' : `${calculateUsagePercentage('flow').toFixed(1)}%`}
                      </p>
-                     {userInfo.flowResetTime && (
+                     {(userInfo.flowResetTime !== undefined && userInfo.flowResetTime !== null) && (
                        <div className="text-xs text-default-500 flex items-center gap-1">
                          <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
                            <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clipRule="evenodd" />
@@ -645,8 +680,85 @@ export default function DashboardPage() {
            </Card>
          </div>
 
-                 {/* 隧道权限 */}
+         {/* 24小时流量统计图表 */}
          <Card className="mb-6 lg:mb-8 border border-gray-200 dark:border-default-200 shadow-md">
+           <CardHeader className="pb-3">
+             <div className="flex items-center gap-2">
+               <svg className="w-5 h-5 text-primary" fill="currentColor" viewBox="0 0 20 20">
+                 <path d="M2 10a8 8 0 018-8v8h8a8 8 0 11-16 0z" />
+                 <path d="M12 2.252A8.014 8.014 0 0117.748 8H12V2.252z" />
+               </svg>
+               <h2 className="text-lg lg:text-xl font-semibold text-foreground">24小时流量统计</h2>
+             </div>
+           </CardHeader>
+           <CardBody className="pt-0">
+             {statisticsFlows.length === 0 ? (
+               <div className="text-center py-12">
+                 <svg className="w-12 h-12 text-default-400 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                 </svg>
+                 <p className="text-default-500">暂无流量统计数据</p>
+               </div>
+             ) : (
+               <div className="space-y-4">
+
+                                    {/* 流量趋势图 */}
+                   <div className="h-64 lg:h-80 w-full">
+                     <ResponsiveContainer width="100%" height="100%">
+                       <LineChart data={processFlowChartData()}>
+                         <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
+                         <XAxis 
+                           dataKey="time" 
+                           tick={{ fontSize: 12 }}
+                           tickLine={false}
+                           axisLine={{ stroke: '#e5e7eb', strokeWidth: 1 }}
+                         />
+                         <YAxis 
+                           tick={{ fontSize: 12 }}
+                           tickLine={false}
+                           axisLine={{ stroke: '#e5e7eb', strokeWidth: 1 }}
+                           tickFormatter={(value) => {
+                             if (value === 0) return '0';
+                             if (value < 1024) return `${value}B`;
+                             if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)}K`;
+                             if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)}M`;
+                             return `${(value / (1024 * 1024 * 1024)).toFixed(1)}G`;
+                           }}
+                         />
+                         <Tooltip 
+                           content={({ active, payload, label }) => {
+                             if (active && payload && payload.length) {
+                               return (
+                                 <div className="bg-white dark:bg-default-100 border border-default-200 rounded-lg shadow-lg p-3">
+                                   <p className="font-medium text-foreground">{`时间: ${label}`}</p>
+                                   <p className="text-primary">
+                                     {`流量: ${formatFlow(payload[0]?.value as number || 0)}`}
+                                   </p>
+                                 </div>
+                               );
+                             }
+                             return null;
+                           }}
+                         />
+                         <Line
+                           type="monotone"
+                           dataKey="flow"
+                           stroke="#8b5cf6"
+                           strokeWidth={3}
+                           dot={false}
+                           activeDot={{ r: 4, stroke: '#8b5cf6', strokeWidth: 2, fill: '#fff' }}
+                         />
+                       </LineChart>
+                     </ResponsiveContainer>
+                   </div>
+               </div>
+             )}
+           </CardBody>
+         </Card>
+
+                 {/* 隧道权限 - 管理员不显示 */}
+         {!isAdmin && (
+          <Card className="mb-6 lg:mb-8 border border-gray-200 dark:border-default-200 shadow-md">
            <CardHeader className="pb-3">
              <div className="flex items-center gap-2">
                <svg className="w-5 h-5 text-primary" fill="currentColor" viewBox="0 0 20 20">
@@ -674,7 +786,7 @@ export default function DashboardPage() {
                      <div key={tunnel.id} className="border border-gray-200 dark:border-default-100 rounded-lg p-3 lg:p-4 hover:shadow-md transition-shadow">
                        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-3">
                          <div>
-                           <h3 className="font-semibold text-foreground">{tunnel.tunnelName}</h3>
+                           <h3 className="font-semibold text-foreground">{tunnel.tunnelName} ID: {tunnel.id}</h3>
                            <div className="flex flex-wrap items-center gap-2 mt-1">
                              <span className={`px-2 py-1 rounded-md text-xs font-medium ${tunnel.tunnelFlow === 1 ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300' : 'bg-orange-100 dark:bg-orange-500/20 text-orange-700 dark:text-orange-300'}`}>
                                {tunnel.tunnelFlow === 1 ? '单向计费' : '双向计费'}
@@ -682,7 +794,7 @@ export default function DashboardPage() {
                              <span className={`px-2 py-1 rounded-md text-xs font-medium border ${tunnelExpStatus.bg} ${tunnelExpStatus.color}`}>
                                {tunnelExpStatus.text}
                              </span>
-                             {tunnel.flowResetTime && (
+                             {(tunnel.flowResetTime !== undefined && tunnel.flowResetTime !== null) && (
                                <span className="text-xs text-default-500">
                                  {formatResetTime(tunnel.flowResetTime)}
                                </span>
@@ -722,6 +834,7 @@ export default function DashboardPage() {
             )}
           </CardBody>
         </Card>
+         )}
 
                  {/* 转发配置 */}
          <Card className="border border-gray-200 dark:border-default-200 shadow-md">
@@ -783,11 +896,11 @@ export default function DashboardPage() {
                             <div className="pt-2 border-t border-gray-200 dark:border-default-200">
                               <div className="grid grid-cols-3 gap-1 text-xs">
                                 <div className="text-center">
-                                  <div className="text-default-500 mb-1">入站</div>
+                                  <div className="text-default-500 mb-1">上传</div>
                                   <div className="font-medium text-green-600 dark:text-green-400 truncate">{formatFlow(forward.inFlow || 0)}</div>
                                 </div>
                                 <div className="text-center">
-                                  <div className="text-default-500 mb-1">出站</div>
+                                  <div className="text-default-500 mb-1">下载</div>
                                   <div className="font-medium text-orange-600 dark:text-orange-400 truncate">{formatFlow(forward.outFlow || 0)}</div>
                                 </div>
                                 <div className="text-center">
@@ -808,7 +921,10 @@ export default function DashboardPage() {
         </Card>
 
         {/* 地址列表弹窗 */}
-        <Modal isOpen={addressModalOpen} onClose={() => setAddressModalOpen(false)} size="lg">
+        <Modal isOpen={addressModalOpen} onClose={() => setAddressModalOpen(false)} size="2xl" 
+        scrollBehavior="outside"
+        backdrop="blur"
+        placement="center">
           <ModalContent>
             <ModalHeader className="text-base">{addressModalTitle}</ModalHeader>
             <ModalBody className="pb-6">
@@ -837,6 +953,6 @@ export default function DashboardPage() {
           </ModalContent>
         </Modal>
       </div>
-          </AdminLayout>
+          
   );
 } 

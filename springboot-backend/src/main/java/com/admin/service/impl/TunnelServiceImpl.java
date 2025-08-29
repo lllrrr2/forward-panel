@@ -1,10 +1,7 @@
 package com.admin.service.impl;
 
 import cn.hutool.core.util.StrUtil;
-import com.admin.common.dto.GostDto;
-import com.admin.common.dto.TunnelDto;
-import com.admin.common.dto.TunnelListDto;
-import com.admin.common.dto.TunnelUpdateDto;
+import com.admin.common.dto.*;
 
 import com.admin.common.lang.R;
 import com.admin.common.utils.GostUtil;
@@ -25,15 +22,13 @@ import com.alibaba.fastjson.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.Data;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.stream.Collectors;
 
 /**
@@ -175,35 +170,55 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         }
 
         // 2. 验证隧道名称唯一性（排除自身）
-        R nameValidationResult = validateTunnelNameUniquenessForUpdate(
-            tunnelUpdateDto.getName(), tunnelUpdateDto.getId());
+        R nameValidationResult = validateTunnelNameUniquenessForUpdate(tunnelUpdateDto.getName(), tunnelUpdateDto.getId());
         if (nameValidationResult.getCode() != 0) {
             return nameValidationResult;
         }
-
+        int up = 0;
+        if (!Objects.equals(existingTunnel.getTcpListenAddr(), tunnelUpdateDto.getTcpListenAddr()) ||
+                !Objects.equals(existingTunnel.getUdpListenAddr(), tunnelUpdateDto.getUdpListenAddr()) ||
+                !Objects.equals(existingTunnel.getProtocol(), tunnelUpdateDto.getProtocol()) ||
+                !Objects.equals(existingTunnel.getInterfaceName(), tunnelUpdateDto.getInterfaceName())) {
+            up++;
+        }
 
 
         // 5. 更新允许修改的字段
         existingTunnel.setName(tunnelUpdateDto.getName());
         existingTunnel.setFlow(tunnelUpdateDto.getFlow());
-        
-        // 更新流量倍率
-        if (tunnelUpdateDto.getTrafficRatio() != null) {
-            existingTunnel.setTrafficRatio(tunnelUpdateDto.getTrafficRatio());
-        }
-        
-        // 更新TCP和UDP监听地址
-        if (StrUtil.isNotBlank(tunnelUpdateDto.getTcpListenAddr())) {
-            existingTunnel.setTcpListenAddr(tunnelUpdateDto.getTcpListenAddr());
-        }
-        if (StrUtil.isNotBlank(tunnelUpdateDto.getUdpListenAddr())) {
-            existingTunnel.setUdpListenAddr(tunnelUpdateDto.getUdpListenAddr());
+        existingTunnel.setTcpListenAddr(tunnelUpdateDto.getTcpListenAddr());
+        existingTunnel.setUdpListenAddr(tunnelUpdateDto.getUdpListenAddr());
+        existingTunnel.setTrafficRatio(tunnelUpdateDto.getTrafficRatio());
+        existingTunnel.setProtocol(tunnelUpdateDto.getProtocol());
+        existingTunnel.setInterfaceName(tunnelUpdateDto.getInterfaceName());
+        this.updateById(existingTunnel);
+        int err = 0;
+        if (up != 0){
+            System.out.println("123123");
+            List<Forward> tunnel = forwardService.list(new QueryWrapper<Forward>().eq("tunnel_id", tunnelUpdateDto.getId()));
+            if (!tunnel.isEmpty()) {
+                for (Forward forward : tunnel) {
+                    ForwardUpdateDto forwardUpdateDto = new ForwardUpdateDto();
+                    forwardUpdateDto.setId(forward.getId());
+                    forwardUpdateDto.setUserId(forward.getUserId());
+                    forwardUpdateDto.setName(forward.getName());
+                    forwardUpdateDto.setTunnelId(forward.getTunnelId());
+                    forwardUpdateDto.setRemoteAddr(forward.getRemoteAddr());
+                    forwardUpdateDto.setStrategy(forward.getStrategy());
+                    forwardUpdateDto.setInPort(forward.getInPort());
+                    forwardUpdateDto.setInterfaceName(forward.getInterfaceName());
+                    R r = forwardService.updateForward(forwardUpdateDto);
+                    if (r.getCode() != 0){
+                        err++;
+                    }
+                }
+            }
         }
 
-
-        // 6. 保存更新
-        boolean result = this.updateById(existingTunnel);
-        return result ? R.ok("隧道更新成功") : R.err("隧道更新失败");
+        if (err != 0) {
+            return R.err("隧道信息更新成功，但部分转发同步更新失败");
+        }
+        return R.ok("隧道更新成功");
     }
 
     /**
@@ -425,9 +440,8 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         
         // 验证协议类型
         String protocol = tunnelDto.getProtocol();
-        if (StrUtil.isNotBlank(protocol) && 
-            !protocol.equals("tls") && !protocol.equals("tcp") && !protocol.equals("mtls")) {
-            return R.err("协议类型只能为tls、tcp或mtls");
+        if (StrUtil.isBlank(protocol)) {
+            return R.err("协议类型必选");
         }
         
         // 验证出口节点是否存在
@@ -643,16 +657,17 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
 
         // 3. 根据隧道类型执行不同的诊断策略
         if (tunnel.getType() == TUNNEL_TYPE_PORT_FORWARD) {
-            // 端口转发：只给入口节点发送诊断指令，ping谷歌DNS
-            DiagnosisResult inResult = performPingDiagnosisWithConnectionCheck(inNode, "www.google.com", "入口->外网");
+            // 端口转发：只给入口节点发送诊断指令，TCP ping谷歌443端口
+            DiagnosisResult inResult = performTcpPingDiagnosisWithConnectionCheck(inNode, "www.google.com", 443, "入口->外网");
             results.add(inResult);
         } else {
-            // 隧道转发：入口ping出口，出口ping谷歌DNS
-            DiagnosisResult inToOutResult = performPingDiagnosisWithConnectionCheck(inNode, outNode.getServerIp(), "入口->出口");
+            // 隧道转发：入口TCP ping出口，出口TCP ping谷歌443端口
+            int outNodePort = getOutNodeTcpPort(tunnel.getId());
+            DiagnosisResult inToOutResult = performTcpPingDiagnosisWithConnectionCheck(inNode, outNode.getServerIp(), outNodePort, "入口->出口");
             results.add(inToOutResult);
 
             // 先检查出口节点的真实连接状态，然后再进行诊断
-            DiagnosisResult outToExternalResult = performPingDiagnosisWithConnectionCheck(outNode, "www.google.com", "出口->外网");
+            DiagnosisResult outToExternalResult = performTcpPingDiagnosisWithConnectionCheck(outNode, "www.google.com", 443, "出口->外网");
             results.add(outToExternalResult);
         }
 
@@ -668,58 +683,78 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
     }
 
     /**
-     * 执行ping诊断
+     * 获取出口节点的TCP端口
+     * 通过隧道ID查找转发服务的出口端口，如果没有则使用默认SSH端口22
      * 
-     * @param node 执行ping的节点
+     * @param tunnelId 隧道ID
+     * @return TCP端口号
+     */
+    private int getOutNodeTcpPort(Long tunnelId) {
+        List<Forward> forwards = forwardService.list(new QueryWrapper<Forward>().eq("tunnel_id", tunnelId).eq("status", TUNNEL_STATUS_ACTIVE));
+        if (!forwards.isEmpty()) {
+            return forwards.get(0).getOutPort();
+        }
+        // 如果没有转发服务，使用默认SSH端口22
+        return 22;
+    }
+
+    /**
+     * 执行TCP ping诊断
+     * 
+     * @param node 执行TCP ping的节点
      * @param targetIp 目标IP地址
+     * @param port 目标端口
      * @param description 诊断描述
      * @return 诊断结果
      */
-    private DiagnosisResult performPingDiagnosis(Node node, String targetIp, String description) {
+    private DiagnosisResult performTcpPingDiagnosis(Node node, String targetIp, int port, String description) {
         try {
-            // 构建ping请求数据
-            JSONObject pingData = new JSONObject();
-            pingData.put("ip", targetIp);
-            pingData.put("count", 4);
+            // 构建TCP ping请求数据
+            JSONObject tcpPingData = new JSONObject();
+            tcpPingData.put("ip", targetIp);
+            tcpPingData.put("port", port);
+            tcpPingData.put("count", 4);
+            tcpPingData.put("timeout", 5000); // 5秒超时
 
-            // 发送ping命令到节点
-            GostDto gostResult = WebSocketServer.send_msg(node.getId(), pingData, "Ping");
+            // 发送TCP ping命令到节点
+            GostDto gostResult = WebSocketServer.send_msg(node.getId(), tcpPingData, "TcpPing");
             
             DiagnosisResult result = new DiagnosisResult();
             result.setNodeId(node.getId());
             result.setNodeName(node.getName());
             result.setTargetIp(targetIp);
+            result.setTargetPort(port);
             result.setDescription(description);
             result.setTimestamp(System.currentTimeMillis());
 
             if (gostResult != null && "OK".equals(gostResult.getMsg())) {
-                // 尝试解析ping响应数据
+                // 尝试解析TCP ping响应数据
                 try {
                     if (gostResult.getData() != null) {
-                        JSONObject pingResponse = (JSONObject) gostResult.getData();
-                        boolean success = pingResponse.getBooleanValue("success");
+                        JSONObject tcpPingResponse = (JSONObject) gostResult.getData();
+                        boolean success = tcpPingResponse.getBooleanValue("success");
                         
                         result.setSuccess(success);
                         if (success) {
-                            result.setMessage("ping成功");
-                            result.setAverageTime(pingResponse.getDoubleValue("averageTime"));
-                            result.setPacketLoss(pingResponse.getDoubleValue("packetLoss"));
+                            result.setMessage("TCP连接成功");
+                            result.setAverageTime(tcpPingResponse.getDoubleValue("averageTime"));
+                            result.setPacketLoss(tcpPingResponse.getDoubleValue("packetLoss"));
                         } else {
-                            result.setMessage(pingResponse.getString("errorMessage"));
+                            result.setMessage(tcpPingResponse.getString("errorMessage"));
                             result.setAverageTime(-1.0);
                             result.setPacketLoss(100.0);
                         }
                     } else {
                         // 没有详细数据，使用默认值
                         result.setSuccess(true);
-                        result.setMessage("ping成功");
+                        result.setMessage("TCP连接成功");
                         result.setAverageTime(0.0);
                         result.setPacketLoss(0.0);
                     }
                 } catch (Exception e) {
-                    // 解析响应数据失败，但ping命令本身成功了
+                    // 解析响应数据失败，但TCP ping命令本身成功了
                     result.setSuccess(true);
-                    result.setMessage("ping成功，但无法解析详细数据");
+                    result.setMessage("TCP连接成功，但无法解析详细数据");
                     result.setAverageTime(0.0);
                     result.setPacketLoss(0.0);
                 }
@@ -736,6 +771,7 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
             result.setNodeId(node.getId());
             result.setNodeName(node.getName());
             result.setTargetIp(targetIp);
+            result.setTargetPort(port);
             result.setDescription(description);
             result.setSuccess(false);
             result.setMessage("诊断执行异常: " + e.getMessage());
@@ -747,23 +783,25 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
     }
 
     /**
-     * 执行ping诊断（带连接状态检查）
+     * 执行TCP ping诊断（带连接状态检查）
      * 
-     * @param node 执行ping的节点
+     * @param node 执行TCP ping的节点
      * @param targetIp 目标IP地址
+     * @param port 目标端口
      * @param description 诊断描述
      * @return 诊断结果
      */
-    private DiagnosisResult performPingDiagnosisWithConnectionCheck(Node node, String targetIp, String description) {
+    private DiagnosisResult performTcpPingDiagnosisWithConnectionCheck(Node node, String targetIp, int port, String description) {
         DiagnosisResult result = new DiagnosisResult();
         result.setNodeId(node.getId());
         result.setNodeName(node.getName());
         result.setTargetIp(targetIp);
+        result.setTargetPort(port);
         result.setDescription(description);
         result.setTimestamp(System.currentTimeMillis());
 
         try {
-            return performPingDiagnosis(node, targetIp, description);
+            return performTcpPingDiagnosis(node, targetIp, port, description);
         } catch (Exception e) {
             result.setSuccess(false);
             result.setMessage("连接检查异常: " + e.getMessage());
@@ -817,6 +855,7 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         private Long nodeId;
         private String nodeName;
         private String targetIp;
+        private Integer targetPort;
         private String description;
         private boolean success;
         private String message;

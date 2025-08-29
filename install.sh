@@ -1,7 +1,14 @@
 #!/bin/bash
 # 下载地址
-DOWNLOAD_URL="https://file.tes.cc/bqlpfy/forward-panel/refs/heads/main/go-gost/gost"
+DOWNLOAD_URL="https://github.com/bqlpfy/flux-panel/releases/download/gost-latest/gost"
 INSTALL_DIR="/etc/gost"
+COUNTRY=$(curl -s https://ipinfo.io/country)
+if [ "$COUNTRY" = "CN" ]; then
+    # 拼接 URL
+    DOWNLOAD_URL="https://ghfast.top/${DOWNLOAD_URL}"
+fi
+
+
 
 # 显示菜单
 show_menu() {
@@ -14,6 +21,15 @@ show_menu() {
   echo "3. 卸载"
   echo "4. 退出"
   echo "==============================================="
+}
+
+# 删除脚本自身
+delete_self() {
+  echo ""
+  echo "🗑️ 操作已完成，正在清理脚本文件..."
+  SCRIPT_PATH="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")"
+  sleep 1
+  rm -f "$SCRIPT_PATH" && echo "✅ 脚本文件已删除" || echo "❌ 删除脚本文件失败"
 }
 
 # 检查并安装 tcpkill
@@ -84,6 +100,7 @@ check_and_install_tcpkill() {
   return 0
 }
 
+
 # 获取用户输入的配置参数
 get_config_params() {
   if [[ -z "$SERVER_ADDR" || -z "$SECRET" ]]; then
@@ -117,8 +134,11 @@ done
 install_gost() {
   echo "🚀 开始安装 GOST..."
   get_config_params
+
     # 检查并安装 tcpkill
   check_and_install_tcpkill
+  
+
   mkdir -p "$INSTALL_DIR"
 
   # 停止并禁用已有服务
@@ -144,19 +164,15 @@ install_gost() {
   # 打印版本
   echo "🔎 gost 版本：$($INSTALL_DIR/gost -V)"
 
-  # 写入 config.json
+  # 写入 config.json (安装时总是创建新的)
   CONFIG_FILE="$INSTALL_DIR/config.json"
-  if [[ -f "$CONFIG_FILE" ]]; then
-    echo "⏭️ 跳过配置文件: config.json (已存在)"
-  else
-    echo "📄 创建新配置: config.json"
-    cat > "$CONFIG_FILE" <<EOF
+  echo "📄 创建新配置: config.json"
+  cat > "$CONFIG_FILE" <<EOF
 {
   "addr": "$SERVER_ADDR",
   "secret": "$SECRET"
 }
 EOF
-  fi
 
   # 写入 gost.json
   GOST_CONFIG="$INSTALL_DIR/gost.json"
@@ -213,8 +229,12 @@ update_gost() {
     echo "❌ GOST 未安装，请先选择安装。"
     return 1
   fi
+  
+  echo "📥 使用下载地址: $DOWNLOAD_URL"
+  
   # 检查并安装 tcpkill
   check_and_install_tcpkill
+  
   # 先下载新版本
   echo "⬇️ 下载最新版本..."
   curl -L "$DOWNLOAD_URL" -o "$INSTALL_DIR/gost.new"
@@ -283,33 +303,43 @@ main() {
   # 如果提供了命令行参数，直接执行安装
   if [[ -n "$SERVER_ADDR" && -n "$SECRET" ]]; then
     install_gost
+    delete_self
     exit 0
   fi
 
   # 显示交互式菜单
   while true; do
     show_menu
-    read -p "请输入选项 (1-4): " choice
+    read -p "请输入选项 (1-5): " choice
     
     case $choice in
       1)
         install_gost
-        break
+        delete_self
+        exit 0
         ;;
       2)
         update_gost
-        break
+        delete_self
+        exit 0
         ;;
       3)
         uninstall_gost
-        break
+        delete_self
+        exit 0
         ;;
       4)
+        block_protocol
+        delete_self
+        exit 0
+        ;;
+      5)
         echo "👋 退出脚本"
+        delete_self
         exit 0
         ;;
       *)
-        echo "❌ 无效选项，请输入 1-4"
+        echo "❌ 无效选项，请输入 1-5"
         echo ""
         ;;
     esac

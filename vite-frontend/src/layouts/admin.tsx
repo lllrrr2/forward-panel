@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useLocation, Link } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { Button } from "@heroui/button";
 import { Dropdown, DropdownTrigger, DropdownMenu, DropdownItem } from "@heroui/dropdown";
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, useDisclosure } from "@heroui/modal";
@@ -7,9 +7,9 @@ import { Input } from "@heroui/input";
 import { toast } from 'react-hot-toast';
 
 import { Logo } from '@/components/icons';
-import { ThemeSwitch } from '@/components/theme-switch';
 import { updatePassword } from '@/api';
 import { safeLogout } from '@/utils/logout';
+import { siteConfig } from '@/config/site';
 
 interface MenuItem {
   path: string;
@@ -87,6 +87,16 @@ export default function AdminLayout({
       adminOnly: true
     },
     {
+      path: '/limit',
+      label: '限速管理',
+      icon: (
+        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
+          <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clipRule="evenodd" />
+        </svg>
+      ),
+      adminOnly: true
+    },
+    {
       path: '/user',
       label: '用户管理',
       icon: (
@@ -97,11 +107,11 @@ export default function AdminLayout({
       adminOnly: true
     },
     {
-      path: '/limit',
-      label: '限速管理',
+      path: '/config',
+      label: '网站配置',
       icon: (
         <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clipRule="evenodd" />
+          <path fillRule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z" clipRule="evenodd" />
         </svg>
       ),
       adminOnly: true
@@ -232,11 +242,11 @@ export default function AdminLayout({
   );
 
   return (
-    <div className="flex h-screen bg-gray-50 dark:bg-black">
+          <div className={`flex ${isMobile ? 'min-h-screen' : 'h-screen'} bg-gray-100 dark:bg-black`}>
       {/* 移动端遮罩层 */}
       {isMobile && mobileMenuVisible && (
         <div 
-          className="fixed inset-0 bg-black bg-opacity-50 z-40"
+          className="fixed inset-0 backdrop-blur-sm bg-white/50 dark:bg-black/30 z-40"
           onClick={hideMobileMenu}
         />
       )}
@@ -245,28 +255,29 @@ export default function AdminLayout({
       <aside className={`
         ${isMobile ? 'fixed' : 'relative'} 
         ${isMobile && !mobileMenuVisible ? '-translate-x-full' : 'translate-x-0'}
-        ${isMobile ? 'w-64' : 'w-64'} 
+        ${isMobile ? 'w-64' : 'w-72'} 
         bg-white dark:bg-black 
         shadow-lg 
         border-r border-gray-200 dark:border-gray-600
         z-50 
         transition-transform duration-300 ease-in-out
         flex flex-col
-        h-full
+        ${isMobile ? 'h-screen' : 'h-full'}
+        ${isMobile ? 'top-0 left-0' : ''}
       `}>
                  {/* Logo 区域 */}
-         <div className="px-4 py-3 h-14 flex items-center">
-           <div className="flex items-center gap-3">
-             <Logo size={28} />
-             <div>
-               <h1 className="text-base font-bold text-foreground">GOST 管理后台</h1>
-               <p className="text-xs text-default-500">v1.0.2</p>
+         <div className="px-3 py-3 h-14 flex items-center">
+           <div className="flex items-center gap-2 w-full">
+             <Logo size={24} />
+             <div className="flex-1 min-w-0">
+               <h1 className="text-sm font-bold text-foreground overflow-hidden whitespace-nowrap">{siteConfig.name}</h1>
+               <p className="text-xs text-default-500">v{siteConfig.version}</p>
              </div>
            </div>
          </div>
 
                  {/* 菜单导航 */}
-         <nav className="flex-1 px-4 py-6">
+         <nav className="flex-1 px-4 py-6 overflow-y-auto">
            <ul className="space-y-1">
             {filteredMenuItems.map((item) => {
               const isActive = location.pathname === item.path;
@@ -293,10 +304,27 @@ export default function AdminLayout({
             })}
           </ul>
         </nav>
+
+                {/* 底部版权信息 */}
+        <div className="px-4 py-2 pb-4 mt-auto flex-shrink-0">
+          <div className="text-center">
+            <p className="text-xs text-gray-400 dark:text-gray-500">
+              Powered by{' '}
+              <a 
+                href="https://github.com/bqlpfy/flux-panel" 
+                target="_blank" 
+                rel="noopener noreferrer"
+                className="text-gray-500 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+              >
+                flux-panel
+              </a>
+            </p>
+          </div>
+        </div>
       </aside>
 
       {/* 主内容区域 */}
-      <div className="flex flex-col flex-1 overflow-hidden">
+      <div className={`flex flex-col flex-1 ${isMobile ? 'min-h-0' : 'h-full overflow-hidden'}`}>
                  {/* 顶部导航栏 */}
          <header className="bg-white dark:bg-black shadow-md border-b border-gray-200 dark:border-gray-600 h-14 flex items-center justify-between px-4 lg:px-6 relative z-10">
           <div className="flex items-center gap-4">
@@ -316,9 +344,7 @@ export default function AdminLayout({
           </div>
 
           <div className="flex items-center gap-3">
-            <ThemeSwitch />
-            
-                         {/* 用户菜单 */}
+            {/* 用户菜单 */}
              <Dropdown placement="bottom-end">
                <DropdownTrigger>
                  <Button variant="light" className="text-sm font-medium text-foreground">
@@ -359,7 +385,7 @@ export default function AdminLayout({
         </header>
 
         {/* 主内容 */}
-        <main className="flex-1 overflow-y-auto bg-gray-100 dark:bg-black">
+        <main className={`flex-1 bg-gray-100 dark:bg-black ${isMobile ? '' : 'overflow-y-auto'}`}>
           {children}
         </main>
       </div>
@@ -371,8 +397,10 @@ export default function AdminLayout({
           onOpenChange();
           resetPasswordForm();
         }}
-        size={isMobile ? 'full' : 'md'}
-        scrollBehavior="inside"
+        size="2xl"
+        scrollBehavior="outside"
+        backdrop="blur"
+        placement="center"
       >
                  <ModalContent>
            {(onClose: () => void) => (

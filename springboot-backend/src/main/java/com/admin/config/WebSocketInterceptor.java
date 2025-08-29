@@ -1,6 +1,7 @@
 package com.admin.config;
 
 
+import com.admin.common.utils.IpUtils;
 import com.admin.common.utils.JwtUtil;
 import com.admin.entity.Node;
 import com.admin.service.NodeService;
@@ -14,6 +15,7 @@ import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.server.support.HttpSessionHandshakeInterceptor;
 
 import javax.annotation.Resource;
+import java.net.InetSocketAddress;
 import java.util.Map;
 import java.util.Objects;
 
@@ -21,6 +23,7 @@ import java.util.Objects;
 @Configuration
 @Slf4j
 public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
+
     @Resource
     NodeService nodeService;
 
@@ -36,12 +39,17 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
         String type = serverHttpRequest.getServletRequest().getParameter("type");
         String version = serverHttpRequest.getServletRequest().getParameter("version");
         if (Objects.equals(type, "1")) {
+            System.out.println("type: " + type + " - version: " + version + " - secret: " + secret + " - IP: " + getClientIp(request));
             Node node = nodeService.getOne(new QueryWrapper<Node>().eq("secret", secret));
-            if (node == null) return false;
+            if (node == null) {
+                log.info("节点验证失败：未找到匹配的secret");
+                return false;
+            }
             attributes.put("id", node.getId());
-            node.setStatus(1);
-            node.setVersion(version);
-            nodeService.updateById(node);
+            attributes.put("nodeSecret", secret);
+            attributes.put("nodeVersion", version);
+            log.info("节点 {} 通过验证，版本: {}", node.getId(), version);
+            // 不在这里更新状态，等到连接建立后再统一更新
         }else {
             boolean b = JwtUtil.validateToken(secret);
             if (!b) return false;
@@ -49,6 +57,14 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
         }
         attributes.put("type", type);
         return true;
+    }
+
+    public String getClientIp(ServerHttpRequest request) {
+        InetSocketAddress remoteAddress = request.getRemoteAddress();
+        if (remoteAddress != null) {
+            return remoteAddress.getAddress().getHostAddress();
+        }
+        return null;
     }
 
 

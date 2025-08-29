@@ -1,7 +1,12 @@
 package com.admin.common.task;
 
+import com.admin.common.utils.GostUtil;
+import com.admin.entity.Forward;
+import com.admin.entity.Tunnel;
 import com.admin.entity.User;
 import com.admin.entity.UserTunnel;
+import com.admin.service.ForwardService;
+import com.admin.service.TunnelService;
 import com.admin.service.UserService;
 import com.admin.service.UserTunnelService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
@@ -13,6 +18,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 
 import javax.annotation.Resource;
 import java.time.LocalDate;
+import java.util.Date;
 import java.util.List;
 
 @Slf4j
@@ -26,6 +32,12 @@ public class ResetFlowAsync {
     @Resource
     UserTunnelService userTunnelService;
 
+    @Resource
+    ForwardService forwardService;
+
+    @Resource
+    TunnelService tunnelService;
+
     /**
      * 每天0点执行流量重置任务
      * 查询出用户和隧道的重置流量日期是今天的数据，将上下流量重置为0
@@ -36,7 +48,7 @@ public class ResetFlowAsync {
      * - 不会影响DelayQueueManager的到期任务对status等其他字段的更新
      * - 避免了并发修改导致的数据覆盖问题
      */
-    @Scheduled(cron = "0 0 0 * * ?")
+    @Scheduled(cron = "5 0 0 * * ?")
     public void reset_flow(){
         log.info("开始执行流量重置任务");
         
@@ -55,9 +67,18 @@ public class ResetFlowAsync {
             resetUserTunnelFlow(currentDay, lastDayOfMonth);
             
             log.info("流量重置任务执行完成");
+
+
+            // 处理过期账号
+            user();
+
+            // 处理过期隧道
+            userTunnel();
+
+            log.info("到期任务执行完成");
             
         } catch (Exception e) {
-            log.error("流量重置任务执行失败", e);
+            log.info("定时任务执行失败", e);
         }
     }
     
@@ -68,9 +89,12 @@ public class ResetFlowAsync {
      */
     private void resetUserFlow(int currentDay, int lastDayOfMonth) {
         try {
-            // flowResetTime字段存储的是1-31的数字，表示每月第几号重置
+            // flowResetTime字段存储的是0-31的数字，0表示不重置，1-31表示每月第几号重置
             // 构建查询条件：重置日期等于今天，或者重置日期大于当月最大天数且今天是月末
+            // 排除flowResetTime为0的记录（不重置）
             QueryWrapper<User> queryWrapper = new QueryWrapper<>();
+            queryWrapper.ne("flow_reset_time", 0); // 排除不重置的用户
+            
             if (currentDay == lastDayOfMonth) {
                 // 如果今天是月末，查询重置日期等于今天或者大于当月最大天数的记录
                 // 例如：当月30天，但用户设置31号重置，则在30号执行重置
@@ -102,12 +126,12 @@ public class ResetFlowAsync {
                     log.info("用户[ID: {}, 用户名: {}]流量重置成功，重置日期: 每月{}号", 
                            user.getId(), user.getUser(), user.getFlowResetTime());
                 } else {
-                    log.error("用户[ID: {}, 用户名: {}]流量重置失败", user.getId(), user.getUser());
+                    log.info("用户[ID: {}, 用户名: {}]流量重置失败", user.getId(), user.getUser());
                 }
             }
             
         } catch (Exception e) {
-            log.error("重置用户流量失败", e);
+            log.info("重置用户流量失败", e);
         }
     }
     
@@ -118,9 +142,12 @@ public class ResetFlowAsync {
      */
     private void resetUserTunnelFlow(int currentDay, int lastDayOfMonth) {
         try {
-            // flowResetTime字段存储的是1-31的数字，表示每月第几号重置
+            // flowResetTime字段存储的是0-31的数字，0表示不重置，1-31表示每月第几号重置
             // 构建查询条件：重置日期等于今天，或者重置日期大于当月最大天数且今天是月末
+            // 排除flowResetTime为0的记录（不重置）
             QueryWrapper<UserTunnel> queryWrapper = new QueryWrapper<>();
+            queryWrapper.ne("flow_reset_time", 0); // 排除不重置的用户隧道
+            
             if (currentDay == lastDayOfMonth) {
                 // 如果今天是月末，查询重置日期等于今天或者大于当月最大天数的记录
                 // 例如：当月30天，但用户设置31号重置，则在30号执行重置
@@ -152,13 +179,66 @@ public class ResetFlowAsync {
                     log.info("用户隧道[ID: {}, 用户ID: {}, 隧道ID: {}]流量重置成功，重置日期: 每月{}号", 
                            userTunnel.getId(), userTunnel.getUserId(), userTunnel.getTunnelId(), userTunnel.getFlowResetTime());
                 } else {
-                    log.error("用户隧道[ID: {}, 用户ID: {}, 隧道ID: {}]流量重置失败", 
+                    log.info("用户隧道[ID: {}, 用户ID: {}, 隧道ID: {}]流量重置失败",
                             userTunnel.getId(), userTunnel.getUserId(), userTunnel.getTunnelId());
                 }
             }
             
         } catch (Exception e) {
-            log.error("重置用户隧道流量失败", e);
+            log.info("重置用户隧道流量失败", e);
         }
+    }
+
+
+    public void user(){
+        // 查询过期用户
+        List<User> user_list = userService.list(new QueryWrapper<User>().ne("role_id", 0).eq("status", 1).isNotNull("exp_time").lt("exp_time", new Date().getTime()));
+        for (User user : user_list) {
+            // 查询对应转发
+            List<Forward> forwardList = forwardService.list(new QueryWrapper<Forward>().eq("user_id", user.getId()).eq("status", 1));
+            for (Forward forward : forwardList) {
+                UserTunnel userTunnel = userTunnelService.getOne(new QueryWrapper<UserTunnel>().eq("user_id", forward.getUserId()).eq("tunnel_id", forward.getTunnelId()));
+                if (userTunnel != null) {
+                    pauseForwardService(forward, userTunnel.getId());
+                    forward.setStatus(0);
+                    forwardService.updateById(forward);
+                }
+            }
+            user.setStatus(0);
+            userService.updateById(user);
+        }
+    }
+
+
+    public void userTunnel(){
+        // 查询过期隧道
+        List<UserTunnel> user_tunnel_list = userTunnelService.list(new QueryWrapper<UserTunnel>().eq("status", 1).isNotNull("exp_time").lt("exp_time", new Date().getTime()));
+        // 查询对应转发
+        for (UserTunnel userTunnel : user_tunnel_list) {
+            List<Forward> forwardList = forwardService.list(new QueryWrapper<Forward>().eq("tunnel_id", userTunnel.getTunnelId()).eq("user_id", userTunnel.getUserId()).eq("status", 1));
+            for (Forward forward : forwardList) {
+                pauseForwardService(forward, userTunnel.getId());
+                forward.setStatus(0);
+                forwardService.updateById(forward);
+            }
+            userTunnel.setStatus(0);
+            userTunnelService.updateById(userTunnel);
+        }
+    }
+
+
+    private void pauseForwardService(Forward forward, Integer userTunnelId) {
+        Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
+        if (tunnel == null) return;
+
+        GostUtil.PauseService(tunnel.getInNodeId(), buildServiceName(forward.getId(), forward.getUserId(), userTunnelId));
+        if (tunnel.getType() == 2){
+            GostUtil.PauseRemoteService(tunnel.getOutNodeId(), buildServiceName(forward.getId(), forward.getUserId(), userTunnelId));
+        }
+    }
+
+
+    private String buildServiceName(Long forwardId, Integer userId, Integer userTunnelId) {
+        return forwardId + "_" + userId + "_" + userTunnelId;
     }
 }

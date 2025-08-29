@@ -28,11 +28,13 @@ public class TunnelDto {
     private Integer flow;
     
     // 流量倍率，默认为1.0
-    @DecimalMin(value = "0.0", message = "流量倍率不能小于0.0")
+    @DecimalMin(value = "0.0", inclusive = false, message = "流量倍率必须大于0.0")
     @DecimalMax(value = "100.0", message = "流量倍率不能大于100.0")
-    private BigDecimal trafficRatio = new BigDecimal("1.0");
+    private BigDecimal trafficRatio;
+
+    private String interfaceName;
     
-    // 协议类型（隧道转发时使用：tls、tcp、mtls），默认为tls
+    // 协议类型，默认为tls
     private String protocol;
     
     // TCP监听地址，默认为0.0.0.0
